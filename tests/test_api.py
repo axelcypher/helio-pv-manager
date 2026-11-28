@@ -103,3 +103,14 @@ def test_notify_error_hides_token():
     exc = httpx.HTTPStatusError("bad for url https://api.telegram.org/botSECRET/sendMessage", request=req, response=httpx.Response(401, request=req))
     assert "SECRET" not in _safe_error(exc)
     assert "SECRET" not in _safe_error(RuntimeError("x https://api.telegram.org/botSECRET/y"))
+
+
+def test_simulated_device_list_is_kept_apart(tmp_path):
+    with make(tmp_path) as c:
+        devs = c.get("/api/settings").json()["settings"]["devices"]
+        devs[0]["name"] = "Sim-Name"
+        assert c.put("/api/settings/devices", json=devs).status_code == 200
+    real = Config(data_dir=str(tmp_path), simulation=False, fetch_prices=False)
+    with TestClient(create_app(real, start_engine=False), headers={"X-Sonnenwerk": "1"}) as c:
+        devs = c.get("/api/settings").json()["settings"]["devices"]
+        assert devs[0]["host"] == "192.0.2.10" and devs[0]["name"] == "Sunny Boy 3.0"

@@ -30,7 +30,7 @@ def real_devices() -> list[dict[str, Any]]:
         {"id": "shm", "name": "Sunny Home Manager 2.0", "kind": "sma_energy_meter", "host": "192.0.2.14", "port": 9522, "serial": "", "multicast": True, "enabled": False, "allow_writes": False},
         # RS485 gateway, Modbus RTU over TCP on 8080, bus unit 1; the register
         # map does not match ABB v1.7 (exception 02 at 4000h), model still to be confirmed
-        {"id": "wallbox", "name": "ABB Terra AC", "kind": "abb_terra_ac", "host": "192.0.2.90", "port": 8080, "unit": 1, "function": 3, "transport": "rtu_over_tcp", "register_map": "abb_v1.7", "enabled": False, "allow_writes": False},
+        {"id": "wallbox", "name": "ABB Terra AC 11", "kind": "abb_terra_ac", "host": "192.0.2.90", "port": 8080, "unit": 1, "function": 3, "transport": "rtu_over_tcp", "register_map": "abb_v1.7", "enabled": False, "allow_writes": False},
     ]
 
 
@@ -122,12 +122,20 @@ class Settings:
         self._cache: dict[str, Any] | None = None
         self._listeners: list = []
 
+    def _db_key(self, key: str) -> str:
+        """The simulated device list is stored apart, so switching off the simulation brings
+        back the real devices instead of the simulator addresses."""
+        return f"{key}@sim" if key == "devices" and self.config.simulation else key
+
     def on_change(self, callback) -> None:
         self._listeners.append(callback)
 
     def all(self) -> dict[str, Any]:
         if self._cache is None:
-            stored = {r["key"]: json.loads(r["value"]) for r in self.db.query("SELECT key, value FROM settings")}
+            rows = {r["key"]: json.loads(r["value"]) for r in self.db.query("SELECT key, value FROM settings")}
+            stored = {k: v for k, v in rows.items() if k != "devices" and not k.endswith("@sim")}
+            if self._db_key("devices") in rows:
+                stored["devices"] = rows[self._db_key("devices")]
             merged = {}
             for key, default in self._defaults.items():
                 merged[key] = _merge(default, stored[key]) if key in stored else copy.deepcopy(default)
@@ -145,7 +153,7 @@ class Settings:
             value = _unmask(_merge(current, value), current)
         self.db.execute(
             "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (key, json.dumps(value)),
+            (self._db_key(key), json.dumps(value)),
         )
         self._cache = None
         for callback in self._listeners:
