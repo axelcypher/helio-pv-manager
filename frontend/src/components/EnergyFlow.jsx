@@ -82,7 +82,7 @@ export function EnergyFlow({ live }) {
     return pv > 15 ? 'erzeugt' : 'keine Sonne'
   }
   return (
-    <svg viewBox="0 0 470 310" class="energy-flow" role="img" aria-label={`Energiefluss: Sonne ${values.pv}, Haus ${values.home}, Netz ${values.grid}, Batterie ${values.bat}, Auto ${values.ev}`}>
+    <svg viewBox="-12 0 494 310" class="energy-flow" role="img" aria-label={`Energiefluss: Sonne ${values.pv}, Haus ${values.home}, Netz ${values.grid}, Batterie ${values.bat}, Auto ${values.ev}`}>
       <Flow from="pv" to="home" watts={pv} color="var(--c-pv)" max={max} />
       <Flow from="home" to="grid" watts={exp} color="var(--c-export)" max={max} />
       <Flow from="grid" to="home" watts={imp} color="var(--c-grid)" max={max} />

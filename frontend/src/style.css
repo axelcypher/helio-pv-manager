@@ -379,7 +379,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb
 .mode-text { color: var(--text-2); font-size: var(--fs-sm); }
 .mode.active { border-top-color: var(--brand); }
 .mode.active .mode-title { color: var(--brand-strong); }
-.mode.active .mode-title::before { content: '✓ '; }
+.mode.active .mode-title::before { content: '✓ ' / ''; }
 .mode.active.mode-off { border-top-color: var(--text-2); }
 .mode.active.mode-now { border-top-color: var(--c-ev); }
 .mode:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -528,3 +528,5 @@ input[type='range']:disabled { opacity: 0.4; cursor: not-allowed; }
   .energy-flow .node-label { font-size: 16px; }
   .energy-flow .node-sub { font-size: 15px; }
 }
+:root[data-theme='light'] .gauge-value { stroke: var(--pv-text); }
+@media (max-width: 760px) { .header-user { display: none; } }
