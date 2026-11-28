@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import __version__
-from .auth import AuthMiddleware, build_router
+from .auth import AuthMiddleware, build_router, login_required, session_expires_at, session_user
 from .config import Config, load
 from .controller import MODES
 from .db import Database
@@ -110,7 +110,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
 
     # --- health & live ------------------------------------------------------------------
     @app.get("/health")
-    def health():
+    def health(request: Request):
         live = engine.live or {}
         age = time.time() - live["ts"] if live.get("ts") else None
         started = getattr(engine, "started_at", None)
@@ -125,6 +125,9 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             "devices_online": sum(1 for d in live.get("devices", []) if d["online"]),
             "devices": len(live.get("devices", [])),
         }
+        if login_required(request, config) and not session_user(request, config):
+            # public host without a session: status only, no version or device details
+            body = {"status": body["status"]}
         return JSONResponse(body, status_code=503 if (stale or never) else 200)
 
     @app.get("/api/live")
@@ -139,13 +142,20 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     async def live_stream(request: Request):
         queue: asyncio.Queue = asyncio.Queue()
         engine.subscribers.add(queue)
+        # a stream ends when the session does, and after an hour at most, so the browser
+        # reconnects and the login is checked again (logout, group removal)
+        deadline = time.time() + 3600
+        if login_required(request, config):
+            expires = session_expires_at(request, config)
+            if expires is not None:
+                deadline = min(deadline, expires)
 
         async def gen():
             try:
                 if engine.live:
                     yield f"data: {json.dumps(engine.live)}\n\n"
                 idle = 0
-                while not engine.shutting_down:
+                while not engine.shutting_down and time.time() < deadline:
                     if await request.is_disconnected():
                         break
                     try:

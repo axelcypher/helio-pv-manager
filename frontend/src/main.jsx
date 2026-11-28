@@ -77,7 +77,7 @@ function App() {
           <span class={`dot ${connected ? 'ok' : 'off'}`} />
           <span>{connected ? 'Live' : 'Verbinde …'}</span>
         </span>
-        {me?.user && <span class="header-user">{me.user.name} · <a href="/auth/logout">Abmelden</a></span>}
+        {me?.user && <form class="header-user" method="post" action="/auth/logout">{me.user.name} · <button type="submit" class="linklike">Abmelden</button></form>}
         <ThemeToggle />
       </header>
       <div class="shell">

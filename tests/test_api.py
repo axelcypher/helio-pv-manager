@@ -205,3 +205,29 @@ def test_login_only_on_public_host(tmp_path):
         # anything that is not an explicitly open name needs a login (deny by default)
         for host in ("helio.lan.evil.net", "203.0.113.25", "", "helio.lan@evil"):
             assert c.get("/api/live", headers={"host": host}).status_code == 401, host
+
+
+def test_public_marker_and_hardening(tmp_path):
+    with make(tmp_path, auth_open_hosts=frozenset({"helio.lan"}), **OIDC) as c:
+        # the public router's marker wins over a forged LAN Host
+        forged = {"host": "helio.lan", "x-helio-public": "1"}
+        assert c.get("/api/live", headers=forged).status_code == 401
+        pub = {"host": "helio.example.org"}
+        assert c.get("/health", headers=pub).json().keys() == {"status"}
+        assert "version" in c.get("/health", headers={"host": "helio.lan"}).json()
+        for path in ("/healthz", "/iconx", "/auth/x"):
+            assert c.get(path, headers=pub, follow_redirects=False).status_code in (302, 307), path
+        # GET only reaches the web app (index.html), it signs nobody out
+        assert c.get("/auth/logout", headers=pub, follow_redirects=False).status_code != 303
+        assert c.post("/auth/logout", headers=pub, follow_redirects=False).status_code == 303
+
+
+def test_session_needs_sub_and_fresh_sign_in():
+    from types import SimpleNamespace
+    from helio.auth import session_user
+    cfg = Config(session_max_age=3600)
+    now = int(__import__("time").time())
+    ok = SimpleNamespace(session={"user": {"sub": "a"}, "iat": now})
+    assert session_user(ok, cfg) == {"sub": "a"}
+    for session in ({"user": {"sub": None}, "iat": now}, {"user": {"sub": "a"}}, {"user": {"sub": "a"}, "iat": now - 7200}):
+        assert session_user(SimpleNamespace(session=dict(session)), cfg) is None

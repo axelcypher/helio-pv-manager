@@ -50,11 +50,14 @@ class Config:
     oidc_client_secret: str = field(default_factory=lambda: os.environ.get("OIDC_CLIENT_SECRET", ""))
     oidc_discovery_url: str = field(default_factory=lambda: os.environ.get("OIDC_DISCOVERY_URL", ""))
     oidc_provider_name: str = field(default_factory=lambda: os.environ.get("OIDC_PROVIDER_NAME", "authentik"))
-    # optional: only members of this group may sign in (groups claim)
     # hosts that stay open without login (LAN names); every other host needs a session
     auth_open_hosts: frozenset = field(default_factory=lambda: frozenset(
         h.strip().lower() for h in os.environ.get("AUTH_OPEN_HOSTS", "").split(",") if h.strip()))
-    session_max_age: int = field(default_factory=lambda: _int("SESSION_MAX_AGE_S", 7 * 86400))
+    # header the public router adds (e.g. X-Helio-Public: 1); its presence always needs a login
+    auth_public_header: str = field(default_factory=lambda: os.environ.get("AUTH_PUBLIC_HEADER", "X-Helio-Public").strip())
+    # absolute session lifetime from sign-in
+    session_max_age: int = field(default_factory=lambda: _int("SESSION_MAX_AGE_S", 12 * 3600))
+    # only members of this group may sign in (groups claim); empty = nobody may sign in
     oidc_allowed_group: str = field(default_factory=lambda: os.environ.get("OIDC_ALLOWED_GROUP", ""))
     smtp_host: str = field(default_factory=lambda: os.environ.get("SMTP_HOST", ""))
     smtp_port: int = field(default_factory=lambda: _int("SMTP_PORT", 25))

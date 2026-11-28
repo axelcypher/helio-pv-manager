@@ -1,11 +1,15 @@
 """Sign-in through authentik (OIDC). With AUTH_MODE=none the app runs without login. With
 AUTH_MODE=oidc and OIDC_* set, every page, API call and live stream needs a session on every
 host except the names in AUTH_OPEN_HOSTS (the LAN names): deny by default, so a public
-domain is always protected. Redirect URI to register: https://<public host>/auth/callback"""
+domain is always protected. A request that carries the public marker header (AUTH_PUBLIC_HEADER,
+set by the public router) always needs a session, whatever Host it names, so a forged LAN Host
+cannot open the public path. Only members of OIDC_ALLOWED_GROUP may sign in (required).
+Redirect URI to register: https://<public host>/auth/callback"""
 
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -16,7 +20,9 @@ from .config import Config
 
 log = logging.getLogger(__name__)
 
-PUBLIC_PREFIXES = ("/health", "/auth/", "/assets/", "/favicon", "/manifest.webmanifest", "/icon")
+# reachable without a session: exact paths plus two folders (no loose prefix match)
+PUBLIC_PATHS = frozenset({"/health", "/manifest.webmanifest", "/icon.svg", "/favicon.ico", "/auth/login", "/auth/callback", "/auth/logout", "/api/me"})
+PUBLIC_DIRS = ("/assets/",)
 
 
 def build_router(config: Config) -> APIRouter:
@@ -48,8 +54,13 @@ def build_router(config: Config) -> APIRouter:
         token = await oauth.authentik.authorize_access_token(request)
         info: dict[str, Any] = token.get("userinfo") or {}
         groups = info.get("groups") or []
-        if config.oidc_allowed_group and config.oidc_allowed_group not in groups:
+        if not info.get("sub"):
+            return JSONResponse({"detail": "Anmeldung ohne Benutzerkennung abgelehnt"}, status_code=403)
+        if not config.oidc_allowed_group or config.oidc_allowed_group not in groups:
+            # no group configured = nobody: every authentik account must not get in
             return JSONResponse({"detail": "Kein Zugriff für dieses Konto"}, status_code=403)
+        request.session.clear()
+        request.session["iat"] = int(time.time())
         request.session["user"] = {
             "sub": info.get("sub"),
             "name": info.get("name") or info.get("preferred_username") or info.get("email"),
@@ -60,16 +71,18 @@ def build_router(config: Config) -> APIRouter:
             target = "/"
         return RedirectResponse(target)
 
-    @router.get("/auth/logout")
+    @router.post("/auth/logout")
     async def logout(request: Request):
+        # POST only: a link on another site cannot sign the user out (and Lax cookies are
+        # not sent with a cross-site POST)
         request.session.clear()
-        return RedirectResponse("/")
+        return RedirectResponse("/", status_code=303)
 
     @router.get("/api/me")
     async def me(request: Request):
         if not login_required(request, config):
             return {"auth": "none", "user": None}
-        return {"auth": "oidc", "user": request.session.get("user"), "provider": config.oidc_provider_name}
+        return {"auth": "oidc", "user": session_user(request, config), "provider": config.oidc_provider_name}
 
     return router
 
@@ -83,8 +96,31 @@ def request_host(request: Request) -> str:
 
 
 def login_required(request: Request, config: Config) -> bool:
-    """Login is needed on every host except the explicitly open LAN names (deny by default)."""
-    return config.oidc_enabled and request_host(request) not in config.auth_open_hosts
+    """Login is needed on every host except the explicitly open LAN names (deny by default),
+    and always when the public router marked the request."""
+    if not config.oidc_enabled:
+        return False
+    if config.auth_public_header and request.headers.get(config.auth_public_header):
+        return True
+    return request_host(request) not in config.auth_open_hosts
+
+
+def session_user(request: Request, config: Config) -> dict[str, Any] | None:
+    """The signed-in user, or None. The cookie is renewed on every response, so its own
+    expiry slides; this enforces an absolute lifetime from the sign-in."""
+    user = request.session.get("user")
+    iat = request.session.get("iat")
+    if not user or not user.get("sub") or not isinstance(iat, int):
+        return None
+    if time.time() - iat > config.session_max_age:
+        request.session.clear()
+        return None
+    return user
+
+
+def session_expires_at(request: Request, config: Config) -> float | None:
+    iat = request.session.get("iat")
+    return iat + config.session_max_age if isinstance(iat, int) else None
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -96,7 +132,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if not login_required(request, self.config):
             return await call_next(request)
         path = request.url.path
-        if path.startswith(PUBLIC_PREFIXES) or path == "/api/me" or request.session.get("user"):
+        if path in PUBLIC_PATHS or path.startswith(PUBLIC_DIRS) or session_user(request, self.config):
             return await call_next(request)
         if path.startswith("/api/"):
             return JSONResponse({"detail": "Anmeldung erforderlich"}, status_code=401)
