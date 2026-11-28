@@ -34,7 +34,7 @@ from .validation import Invalid, check_charging, check_setting
 from .stats import parse_day, today
 
 log = logging.getLogger(__name__)
-STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+STATIC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "static"))
 MAX_UPLOAD = 20 * 1024 * 1024
 
 
@@ -88,10 +88,10 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     app.state.config = config
 
     secret = config.secret_key
+    if config.oidc_enabled and len(secret) < 32:
+        raise RuntimeError("AUTH_MODE=oidc braucht SECRET_KEY mit mindestens 32 Zeichen")
     if not secret:
         secret = secrets.token_urlsafe(32)
-        if config.oidc_enabled:
-            log.warning("SECRET_KEY fehlt: Anmeldungen gelten nur bis zum nächsten Neustart")
     app.add_middleware(AuthMiddleware, config=config)
     app.add_middleware(
         SessionMiddleware, secret_key=secret, session_cookie="helio_session",
@@ -408,7 +408,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         if path.startswith("api/"):
             raise HTTPException(404)
         candidate = os.path.normpath(os.path.join(STATIC_DIR, path))
-        if path and candidate.startswith(STATIC_DIR) and os.path.isfile(candidate):
+        if path and os.path.commonpath([candidate, STATIC_DIR]) == STATIC_DIR and os.path.isfile(candidate):
             return FileResponse(candidate)
         index = os.path.join(STATIC_DIR, "index.html")
         if os.path.isfile(index):

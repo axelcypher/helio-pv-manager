@@ -53,7 +53,7 @@ def test_tariff_marks_user_set_and_history(tmp_path):
 
 
 def test_oidc_requires_login(tmp_path):
-    with make(tmp_path, auth_mode="oidc", oidc_client_id="x", oidc_discovery_url="https://example.invalid/.well-known/openid-configuration") as c:
+    with make(tmp_path, auth_mode="oidc", oidc_client_id="x", secret_key="k" * 32, oidc_discovery_url="https://example.invalid/.well-known/openid-configuration") as c:
         assert c.get("/api/live").status_code == 401
         assert c.get("/health").status_code == 200
         r = c.get("/", follow_redirects=False)
@@ -186,7 +186,7 @@ def test_battery_host_is_never_polled(tmp_path):
     assert dev["host"] == "" and not dev["enabled"] and not dev["allow_writes"]
 
 
-OIDC = dict(auth_mode="oidc", oidc_client_id="x", oidc_discovery_url="https://example.invalid/.well-known/openid-configuration")
+OIDC = dict(auth_mode="oidc", oidc_client_id="x", secret_key="k" * 32, oidc_discovery_url="https://example.invalid/.well-known/openid-configuration")
 
 
 def test_login_only_on_public_host(tmp_path):
@@ -231,3 +231,41 @@ def test_session_needs_sub_and_fresh_sign_in():
     assert session_user(ok, cfg) == {"sub": "a"}
     for session in ({"user": {"sub": None}, "iat": now}, {"user": {"sub": "a"}}, {"user": {"sub": "a"}, "iat": now - 7200}):
         assert session_user(SimpleNamespace(session=dict(session)), cfg) is None
+
+
+def test_marker_header_empty_value_and_logout_origin(tmp_path):
+    with make(tmp_path, auth_open_hosts=frozenset({"helio.lan"}), **OIDC) as c:
+        assert c.get("/api/live", headers={"host": "helio.lan", "x-helio-public": ""}).status_code == 401
+        pub = {"host": "helio.example.org"}
+        assert c.post("/auth/logout", headers={**pub, "origin": "https://evil.example.org"}).status_code == 403
+        assert c.post("/auth/logout", headers={**pub, "origin": "https://helio.example.org"}, follow_redirects=False).status_code == 303
+
+
+def test_oidc_needs_long_secret(tmp_path):
+    import pytest
+    with pytest.raises(RuntimeError):
+        create_app(Config(data_dir=str(tmp_path), fetch_prices=False, **{**OIDC, "secret_key": "short"}), start_engine=False)
+
+
+def test_callback_group_sub_and_next(tmp_path, monkeypatch):
+    from authlib.integrations.starlette_client import StarletteOAuth2App
+    claims = {}
+
+    async def fake_token(self, request, **kw):
+        return {"userinfo": claims}
+
+    monkeypatch.setattr(StarletteOAuth2App, "authorize_access_token", fake_token)
+    pub = {"host": "helio.example.org"}
+    cfg = Config(data_dir=str(tmp_path), simulation=True, fetch_prices=False, oidc_allowed_group="helio-users", **OIDC)
+    with TestClient(create_app(cfg, start_engine=False), base_url="https://testserver") as c:
+        for bad in ({"sub": "a", "groups": ["other"]}, {"sub": "a", "groups": "helio-users-x"}, {"groups": ["helio-users"]}):
+            claims.clear(); claims.update(bad)
+            assert c.get("/auth/callback", headers=pub, follow_redirects=False).status_code == 403, bad
+        assert c.get("/api/live", headers=pub).status_code == 401
+        c.get("/#/laden", headers=pub, follow_redirects=False)
+        c.get("/verlauf", headers=pub, follow_redirects=False)  # stores next=/verlauf
+        claims.clear(); claims.update({"sub": "a", "name": "T", "groups": ["helio-users"]})
+        r = c.get("/auth/callback", headers=pub, follow_redirects=False)
+        assert r.status_code in (302, 307) and r.headers["location"] == "/verlauf"
+        assert c.get("/api/live", headers=pub).status_code == 200
+        assert c.get("/api/me", headers=pub).json()["user"]["name"] == "T"

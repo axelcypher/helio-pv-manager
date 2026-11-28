@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from .config import Config
@@ -51,14 +51,22 @@ def build_router(config: Config) -> APIRouter:
     async def callback(request: Request):
         if oauth is None:
             return RedirectResponse("/")
-        token = await oauth.authentik.authorize_access_token(request)
+        from authlib.integrations.base_client import OAuthError
+
+        try:
+            token = await oauth.authentik.authorize_access_token(request)
+        except OAuthError as exc:
+            # denied consent, state mismatch, replayed code
+            log.info("Anmeldung abgebrochen: %s", exc.error)
+            return HTMLResponse('<p>Anmeldung fehlgeschlagen. <a href="/auth/login">Erneut versuchen</a></p>', status_code=403)
         info: dict[str, Any] = token.get("userinfo") or {}
-        groups = info.get("groups") or []
+        groups = info.get("groups")
         if not info.get("sub"):
             return JSONResponse({"detail": "Anmeldung ohne Benutzerkennung abgelehnt"}, status_code=403)
-        if not config.oidc_allowed_group or config.oidc_allowed_group not in groups:
+        if not config.oidc_allowed_group or not isinstance(groups, list) or config.oidc_allowed_group not in groups:
             # no group configured = nobody: every authentik account must not get in
             return JSONResponse({"detail": "Kein Zugriff für dieses Konto"}, status_code=403)
+        target = request.session.get("next", "/")
         request.session.clear()
         request.session["iat"] = int(time.time())
         request.session["user"] = {
@@ -66,15 +74,17 @@ def build_router(config: Config) -> APIRouter:
             "name": info.get("name") or info.get("preferred_username") or info.get("email"),
             "email": info.get("email"),
         }
-        target = request.session.pop("next", "/")
         if not isinstance(target, str) or not target.startswith("/") or target.startswith("//") or "\\" in target:
             target = "/"
         return RedirectResponse(target)
 
     @router.post("/auth/logout")
     async def logout(request: Request):
-        # POST only: a link on another site cannot sign the user out (and Lax cookies are
-        # not sent with a cross-site POST)
+        # POST only, and only from this origin: a link or form on another site (sibling
+        # subdomains count as same-site for cookies) cannot sign the user out
+        origin = request.headers.get("origin")
+        if origin is not None and origin.split("://", 1)[-1].lower() != (request.headers.get("host") or "").lower():
+            return JSONResponse({"detail": "Abmelden nur aus der App"}, status_code=403)
         request.session.clear()
         return RedirectResponse("/", status_code=303)
 
@@ -100,7 +110,7 @@ def login_required(request: Request, config: Config) -> bool:
     and always when the public router marked the request."""
     if not config.oidc_enabled:
         return False
-    if config.auth_public_header and request.headers.get(config.auth_public_header):
+    if config.auth_public_header and config.auth_public_header in request.headers:
         return True
     return request_host(request) not in config.auth_open_hosts
 
