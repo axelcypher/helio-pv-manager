@@ -80,9 +80,6 @@ function App() {
         {me?.user && <span class="header-user">{me.user.name} · <a href="/auth/logout">Abmelden</a></span>}
         <ThemeToggle />
       </header>
-      {live?.simulation && (
-        <div class="banner">Die Werte stammen aus dem Simulator. Echte Geräte werden in den Einstellungen eingetragen.</div>
-      )}
       <div class="shell">
         <nav class="rail" aria-label="Hauptnavigation">
           {ROUTES.map((r) => (
@@ -92,6 +89,9 @@ function App() {
           ))}
         </nav>
         <main>
+          {live?.simulation && (
+            <div class="banner">Die Werte stammen aus dem Simulator. Echte Geräte werden in den Einstellungen eingetragen.</div>
+          )}
           <div class="content" key={themeVersion}>
             <div class="page-head">
               <h1>{title}</h1>

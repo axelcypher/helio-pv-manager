@@ -134,7 +134,7 @@ button { font: inherit; }
 .rail a:hover { color: var(--text); background: var(--surface-2); text-decoration: none; }
 .rail a.active { color: var(--brand-strong); background: var(--brand-soft); }
 .rail a.active::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--brand); }
-main { min-width: 0; border-left: 1px solid var(--line); }
+main { min-width: 0; }
 .content { padding: var(--s6) var(--s6) var(--s7); max-width: 1640px; margin: 0 auto; }
 .banner {
   padding: var(--s2) var(--s6); font-size: var(--fs-sm); color: var(--text-2);
@@ -514,11 +514,11 @@ details.expert > summary { cursor: pointer; font-weight: var(--fw-semibold); pad
 .metric-list.compact .metric dd .unit { font-size: var(--fs-sm); }
 @media (max-width: 1100px) { .hero .flow-wrap { grid-template-columns: minmax(0, 1fr); gap: var(--s5); } }
 @media (max-width: 760px) { .dash { gap: var(--s6) var(--s4); } .metric dd { font-size: 26px; } }
-@media (max-width: 760px) { main { border-left: 0; } }
 
 /* header on the page background; the content area is framed with a rounded top-left corner */
 .app-site { border-left-color: var(--line-strong); }
 .app-header .sim-badge { background: var(--surface-3); color: var(--text-2); }
 .header-btn:hover { background: var(--surface-2); }
-main { background: var(--surface); border-top: 1px solid var(--line-strong); border-left-color: var(--line-strong); border-top-left-radius: 20px; }
-@media (max-width: 760px) { main { border-top: 0; border-radius: 0; background: none; } }
+main { background: var(--surface); border-top-left-radius: 20px; }
+main > .banner { border-top-left-radius: 20px; border-bottom: 0; }
+@media (max-width: 760px) { main, main > .banner { border-radius: 0; } main { background: none; } }
