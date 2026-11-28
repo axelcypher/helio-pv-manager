@@ -1,14 +1,16 @@
 import { power, num } from '../format'
 import { splitUnit } from './ui'
 
-// Animated energy flow: sun, house, battery, grid and car around a hub.
+// Animated energy flow, read from left to right: sun, battery and grid feed the house, the house feeds the car.
+// Labels sit beside the sources, so no line crosses a text.
 const NODES = {
-  pv: { x: 70, y: 46, label: 'Sonne', color: 'var(--c-pv)' },
-  grid: { x: 330, y: 46, label: 'Netz', color: 'var(--c-grid)' },
-  bat: { x: 70, y: 232, label: 'Batterie', color: 'var(--c-bat)' },
-  ev: { x: 330, y: 232, label: 'Auto', color: 'var(--c-ev)' },
-  home: { x: 200, y: 139, label: 'Haus', color: 'var(--c-home)' },
+  pv: { x: 150, y: 48, label: 'Sonne', color: 'var(--c-pv)', side: 'left' },
+  bat: { x: 150, y: 150, label: 'Batterie', color: 'var(--c-bat)', side: 'left' },
+  grid: { x: 150, y: 252, label: 'Netz', color: 'var(--c-grid)', side: 'left' },
+  home: { x: 300, y: 150, label: 'Haus', color: 'var(--c-home)', side: 'below' },
+  ev: { x: 416, y: 150, label: 'Auto', color: 'var(--c-ev)', side: 'below' },
 }
+const HALF = { home: 32, pv: 26, bat: 26, grid: 26, ev: 26 }
 
 function Icon({ kind }) {
   const p = { fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
@@ -31,10 +33,15 @@ function Flow({ from, to, watts, color, max }) {
   const active = watts > 15
   const speed = active ? Math.max(0.6, 3.2 - (watts / max) * 2.6) : 0
   const width = active ? 2 + Math.min(5, (watts / max) * 5) : 1.5
-  const d = `M${a.x},${a.y} Q${(a.x + b.x) / 2 + (a.y - b.y) * 0.08},${(a.y + b.y) / 2} ${b.x},${b.y}`
+  // horizontal S-curve from the right edge of the left node to the left edge of the right node
+  const [l, r] = a.x <= b.x ? [[from, a], [to, b]] : [[to, b], [from, a]]
+  const x1 = l[1].x + HALF[l[0]], x2 = r[1].x - HALF[r[0]], mid = (x1 + x2) / 2
+  const ends = `M${x1},${l[1].y} C${mid},${l[1].y} ${mid},${r[1].y} ${x2},${r[1].y}`
+  // the dash runs along the path; for flows towards the left the path is drawn backwards
+  const d = a.x <= b.x ? ends : `M${x2},${r[1].y} C${mid},${r[1].y} ${mid},${l[1].y} ${x1},${l[1].y}`
   return (
     <g>
-      <path d={d} class="flow-track" />
+      <path d={ends} class="flow-track" />
       {active && (
         <path d={d} class="flow-dash" style={{ stroke: color, strokeWidth: width, animationDuration: `${speed}s` }} />
       )}
@@ -75,7 +82,7 @@ export function EnergyFlow({ live }) {
     return pv > 15 ? 'erzeugt' : 'keine Sonne'
   }
   return (
-    <svg viewBox="0 0 400 350" class="energy-flow" role="img" aria-label={`Energiefluss: Sonne ${values.pv}, Haus ${values.home}, Netz ${values.grid}, Batterie ${values.bat}, Auto ${values.ev}`}>
+    <svg viewBox="0 0 450 310" class="energy-flow" role="img" aria-label={`Energiefluss: Sonne ${values.pv}, Haus ${values.home}, Netz ${values.grid}, Batterie ${values.bat}, Auto ${values.ev}`}>
       <Flow from="pv" to="home" watts={pv} color="var(--c-pv)" max={max} />
       <Flow from="home" to="grid" watts={exp} color="var(--c-export)" max={max} />
       <Flow from="grid" to="home" watts={imp} color="var(--c-grid)" max={max} />
@@ -83,8 +90,11 @@ export function EnergyFlow({ live }) {
       <Flow from="bat" to="home" watts={discharge} color="var(--c-bat)" max={max} />
       <Flow from="home" to="ev" watts={ev} color="var(--c-ev)" max={max} />
       {Object.entries(NODES).map(([key, n]) => {
-        const size = key === 'home' ? 64 : 56
+        const size = HALF[key] * 2
         const [v, u] = splitUnit(nodeValue(key))
+        const left = n.side === 'left'
+        const tx = left ? -size / 2 - 12 : 0
+        const ty = left ? -10 : size / 2 + 22
         return (
           <g key={key} transform={`translate(${n.x},${n.y})`} class={`node node-${key}`}>
             <rect x={-size / 2} y={-size / 2} width={size} height={size} rx="16" class="node-tile" />
@@ -92,10 +102,12 @@ export function EnergyFlow({ live }) {
               <rect x={-size / 2} y={-size / 2} width={size} height={size} rx="16" class="node-soc"
                 pathLength="100" style={{ stroke: n.color, strokeDasharray: `${soc} 100` }} />
             )}
-            <g style={{ color: n.color }} transform="scale(1.15)"><Icon kind={key} /></g>
-            <text y={size / 2 + 22} class="node-value">{v}{u && <tspan class="unit" dx="3">{u}</tspan>}</text>
-            <text y={size / 2 + 39} class="node-label">{n.label}</text>
-            <text y={size / 2 + 55} class="node-sub">{subText(key)}</text>
+            <g style={{ color: n.color }} transform={`scale(${key === 'home' ? 1.25 : 1.1})`}><Icon kind={key} /></g>
+            <g class={left ? 'node-text end' : 'node-text'}>
+              <text x={tx} y={ty} class="node-value">{v}{u && <tspan class="unit" dx="3">{u}</tspan>}</text>
+              <text x={tx} y={ty + 17} class="node-label">{n.label}</text>
+              <text x={tx} y={ty + 33} class="node-sub">{subText(key)}</text>
+            </g>
           </g>
         )
       })}

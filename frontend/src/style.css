@@ -289,6 +289,7 @@ input[aria-invalid='true'] { border-color: var(--err); }
 .node-value tspan.unit { fill: var(--text-2); font-size: 12px; font-weight: 400; }
 .node-label { fill: var(--text-2); font-size: 13px; text-anchor: middle; font-family: var(--font); }
 .node-sub { fill: var(--text-3); font-size: 12px; text-anchor: middle; font-family: var(--font); }
+.node-text.end text { text-anchor: end; }
 .node-ring { fill: var(--surface-2); stroke-width: 2; stroke-opacity: 0.35; }
 
 /* rings, split bars */
