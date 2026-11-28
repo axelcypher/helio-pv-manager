@@ -24,26 +24,15 @@ export function Overview({ live, site }) {
   const devices = live?.devices || []
   return (
     <div class="dash">
-      <Card title="Energiefluss" class="c-6" href="#/verlauf" subtitle={live ? `Stand ${new Date(live.ts * 1000).toLocaleTimeString('de-DE')}` : 'Warte auf Daten …'}>
+      <Card title="Jetzt" class="c-12 hero" href="#/verlauf" subtitle={live ? `Stand ${new Date(live.ts * 1000).toLocaleTimeString('de-DE')} Uhr` : 'Warte auf Daten …'}>
         <div class="flow-wrap">
           <EnergyFlow live={live} />
-          <div class="flow-quotas">
-            <Tile label="Autarkie heute" value={pct(t.autarky_rate)} sub="Verbrauch aus eigener Erzeugung" />
-            <Tile label="Eigenverbrauch heute" value={pct(t.self_consumption_rate)} sub="Erzeugung selbst genutzt" />
-            <Tile label="Erzeugung heute" value={kwh(t.pv_wh)} color={COLORS.pv} />
-            <Tile label="Verbrauch heute" value={kwh(t.load_wh)} color="var(--load)" sub={t.ev_wh ? `davon Auto ${kwh(t.ev_wh)}` : undefined} />
-          </div>
-        </div>
-      </Card>
-
-      <BatteryCard live={live} site={site} />
-
-      <Card title="Anlage" class="c-3" href="#/einstellungen">
-        <div class="tiles">
-          <Tile label="PV-Nennleistung" value={kwp ? `${num(kwp, 2)} kWp` : '–'} />
-          <Tile label="Batteriekapazität" value={site?.battery_kwh ? `${num(site.battery_kwh, 1)} kWh` : '–'} />
-          <Tile label="Inbetriebnahme" value={site?.commissioned ? new Date(site.commissioned + 'T12:00:00').toLocaleDateString('de-DE') : '–'} />
-          <Tile label="Geräte erreichbar" value={`${devices.filter((d) => d.online).length} von ${devices.length}`} />
+          <dl class="metric-list">
+            <Metric label="Autarkie heute" value={pct(t.autarky_rate)} sub="Verbrauch aus eigener Erzeugung" />
+            <Metric label="Eigenverbrauch heute" value={pct(t.self_consumption_rate)} sub="Erzeugung selbst genutzt" />
+            <Metric label="Erzeugung heute" value={kwh(t.pv_wh)} color={COLORS.pv} />
+            <Metric label="Verbrauch heute" value={kwh(t.load_wh)} color="var(--load)" sub={t.ev_wh ? `davon Auto ${kwh(t.ev_wh)}` : undefined} />
+          </dl>
         </div>
       </Card>
 
@@ -79,13 +68,13 @@ export function Overview({ live, site }) {
         )}
       </Card>
 
-      <Card title="Tagesverlauf" class="c-8" href="#/verlauf">
+      <Card title="Tagesverlauf" class="c-12" href="#/verlauf">
         <div class="chart-fill">{option ? <Chart option={option} height="100%" /> : <div class="skeleton" style={{ flex: 1 }} />}</div>
       </Card>
 
-      <div class="col c-4">
-        <WallboxCard live={live} />
-        <Card title="Nutzen" href="#/finanzen">
+      <BatteryCard live={live} site={site} />
+      <WallboxCard live={live} />
+      <Card title="Nutzen" class="c-3" href="#/finanzen">
           <div class="kpi-row">
             <Kpi value={eur(day?.finance?.benefit_eur)} label="gespart und vergütet heute" />
             <Kpi value={eur(total?.finance?.benefit_eur)} label="gesamt" size="sm" align="right" />
@@ -96,7 +85,14 @@ export function Overview({ live, site }) {
           </div>
           <div class="faint small" style={{ marginTop: 'var(--s3)' }}>Ersparnis durch Eigenverbrauch plus Einspeisevergütung{day?.finance?.estimated ? ' (geschätzt)' : ''}; {num(co2)} g CO₂ je kWh Netzstrom</div>
         </Card>
-      </div>
+      <Card title="Anlage" class="c-3" href="#/einstellungen">
+        <dl class="metric-list compact">
+          <Metric label="PV-Nennleistung" value={kwp ? `${num(kwp, 2)} kWp` : '–'} />
+          <Metric label="Batteriekapazität" value={site?.battery_kwh ? `${num(site.battery_kwh, 1)} kWh` : '–'} />
+          <Metric label="Inbetriebnahme" value={site?.commissioned ? new Date(site.commissioned + 'T12:00:00').toLocaleDateString('de-DE') : '–'} />
+          <Metric label="Geräte erreichbar" value={`${devices.filter((d) => d.online).length} von ${devices.length}`} />
+        </dl>
+      </Card>
 
       <Card title="Heute" class="c-12">
         <div class="dash" style={{ '--gap': 'var(--s6)' }}>
@@ -119,6 +115,16 @@ export function Overview({ live, site }) {
         </div>
         {live?.price_ct != null && <div class="faint small" style={{ marginTop: 'var(--s4)' }}>Strompreis jetzt: {num(live.price_ct, 1)} ct/kWh ({PRICE_KIND[live.price_kind] || 'geschätzt'})</div>}
       </Card>
+    </div>
+  )
+}
+
+/** Label and value on one line, separated by hairlines instead of boxes. */
+function Metric({ label, value, sub, color }) {
+  return (
+    <div class="metric">
+      <dt>{color && <i class="swatch" style={{ background: color }} />}{label}{sub && <span class="metric-sub">{sub}</span>}</dt>
+      <dd><Num text={value} /></dd>
     </div>
   )
 }
@@ -250,7 +256,7 @@ function WallboxCard({ live }) {
   const wb = live?.wallbox
   const ctl = live?.control
   return (
-    <Card title="Wallbox" href="#/laden">
+    <Card title="Wallbox" class="c-3" href="#/laden">
       {wb ? (
         <>
           <div class={`state-pill ${wb.charging ? 'charging' : wb.plugged ? 'plugged' : ''}`}>{wb.state_text}</div>

@@ -97,9 +97,9 @@ export function EnergyFlow({ live }) {
         const ty = left ? -10 : size / 2 + 22
         return (
           <g key={key} transform={`translate(${n.x},${n.y})`} class={`node node-${key}`}>
-            <rect x={-size / 2} y={-size / 2} width={size} height={size} rx="16" class="node-tile" />
+            <circle r={size / 2} class="node-tile" />
             {key === 'bat' && soc != null && (
-              <rect x={-size / 2} y={-size / 2} width={size} height={size} rx="16" class="node-soc"
+              <circle r={size / 2} class="node-soc" transform="rotate(-90)"
                 pathLength="100" style={{ stroke: n.color, strokeDasharray: `${soc} 100` }} />
             )}
             <g style={{ color: n.color }} transform={`scale(${key === 'home' ? 1.25 : 1.1})`}><Icon kind={key} /></g>
