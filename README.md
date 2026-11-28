@@ -13,7 +13,7 @@ nach PV-Überschuss gesteuert und lädt ohne die App weiter wie bisher.
 | SMA Sunny Boy 3.0 | 192.0.2.10:502, Unit 3, FC 4 | 30775 AC-Leistung, 30529 Gesamtertrag, 30535 Tagesertrag, DC A/B, Zustand 30201, **30865/30867 Netzbezug/-einspeisung** und 30581/30583 Zähler (vom Sunny Home Manager 2.0) |
 | SMA Sunny Boy 4.0 | 192.0.2.11:502, Unit 3, FC 4 | wie oben (zweite Quelle für die Netzwerte) |
 | SMA Sunny Tripower 8.0 SE (Hybrid) + Batterie | 192.0.2.12:502, Unit 3, FC 4 | PV = 30773 + 30961 (DC A/B), 30775 AC-Leistung inkl. Batterie, 30845 SoC, 31393/31395 Lade-/Entladeleistung, 30955 Batteriestatus, Netzwerte wie oben; 31397/31401 fehlen (Batterie-Energie wird integriert) |
-| ABB Terra AC 11 | Gateway RS485 192.0.2.90:8080, Modbus RTU über TCP, Unit 1 | 4006h–401Eh lesen, 4100h Stromgrenze, 4105h Sitzung, 4106h Timeout (ABB *Terra AC Modbus Communication* v1.7); am Gateway bisher Exception 02, daher deaktiviert und „nicht verifiziert“ |
+| ABB Terra AC 11 | Adresse unbekannt (192.0.2.90:8080 ist die Batterie, nicht die Wallbox; die App fragt diese Adresse nie ab) | 4006h–401Eh lesen, 4100h Stromgrenze, 4105h Sitzung, 4106h Timeout (ABB *Terra AC Modbus Communication* v1.7); am Gateway bisher Exception 02, daher deaktiviert und „nicht verifiziert“ |
 
 Der Sunny Home Manager 2.0 spricht selbst kein Modbus; seine Messwerte kommen über die
 Wechselrichter. Hausverbrauch = AC aller Wechselrichter (beim Hybrid inkl. Batterie) + Bezug − Einspeisung.

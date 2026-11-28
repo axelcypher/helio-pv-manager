@@ -93,6 +93,9 @@ def check_devices(devices: Any) -> None:
         host = dev.get("host", "")
         if not isinstance(host, str) or not _HOST.match(host):
             raise Invalid(f"{dev['id']}: ungültige Adresse")
+        from .settings import blocked_host
+        if blocked_host(host):
+            raise Invalid(f"{dev['id']}: {host} ist die Batterie (Batterie) und darf nicht abgefragt werden")
         for key, lo, hi in (("port", 1, 65535), ("unit", 0, 247)):
             if key in dev and (not isinstance(dev[key], int) or isinstance(dev[key], bool) or not lo <= dev[key] <= hi):
                 raise Invalid(f"{dev['id']}: {key} {lo} bis {hi}")

@@ -167,3 +167,20 @@ def test_legacy_database_is_moved(tmp_path, monkeypatch):
     path = Config().db_path
     assert path.endswith("helio.db") and (tmp_path / "helio.db").read_bytes() == b"x"
     assert (tmp_path / "helio.db-wal").exists() and not (tmp_path / "sonnenwerk.db").exists()
+
+
+def test_battery_host_is_never_polled(tmp_path):
+    from helio.devices import make_driver
+    from helio.settings import Settings
+    from helio.validation import Invalid, check_devices
+    from helio.config import Config
+    from helio.db import Database
+    import json, pytest
+    conf = {"id": "wallbox", "name": "W", "kind": "abb_terra_ac", "host": "192.0.2.90", "port": 8080, "unit": 1, "enabled": True, "allow_writes": True}
+    assert make_driver(conf) is None
+    with pytest.raises(Invalid):
+        check_devices([conf])
+    db = Database(str(tmp_path / "s.db"))
+    db.execute("INSERT INTO settings (key, value) VALUES ('devices', ?)", (json.dumps([conf]),))
+    dev = next(d for d in Settings(db, Config()).get("devices") if d["id"] == "wallbox")
+    assert dev["host"] == "" and not dev["enabled"] and not dev["allow_writes"]

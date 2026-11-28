@@ -438,4 +438,7 @@ def make_driver(conf: dict[str, Any]) -> Driver | None:
         return None
     if cls is not SmaEnergyMeter and not conf.get("host"):
         return None
+    from .settings import blocked_host
+    if blocked_host(conf.get("host")):
+        return None
     return cls(conf)

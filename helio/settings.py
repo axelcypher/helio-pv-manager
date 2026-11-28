@@ -17,6 +17,15 @@ SECRET_PATHS = (("notifications", "telegram", "token"), ("notifications", "disco
 MASK = "••••••"
 
 
+# Hosts the app must never poll or write: 192.0.2.90:8080 is the battery's own
+# interface at the site (it was first taken for the wallbox gateway).
+BLOCKED_HOSTS = frozenset({"192.0.2.90"})
+
+
+def blocked_host(host: Any) -> bool:
+    return isinstance(host, str) and host.strip() in BLOCKED_HOSTS
+
+
 def real_devices() -> list[dict[str, Any]]:
     # der Anlage, example network
     # read-only scan on 28.11.: Sunny Boys answer Modbus TCP 502, unit 3, FC 4.
@@ -29,9 +38,9 @@ def real_devices() -> list[dict[str, Any]]:
         # Sunny Home Manager 2.0: no Modbus, Speedwire only. Not needed while the Sunny
         # Boys relay its values; kept as an alternative source
         {"id": "shm", "name": "Sunny Home Manager 2.0", "kind": "sma_energy_meter", "host": "192.0.2.14", "port": 9522, "serial": "", "multicast": True, "enabled": False, "allow_writes": False},
-        # RS485 gateway, Modbus RTU over TCP on 8080, bus unit 1; the register
-        # map does not match ABB v1.7 (exception 02 at 4000h), model still to be confirmed
-        {"id": "wallbox", "name": "ABB Terra AC 11", "kind": "abb_terra_ac", "host": "192.0.2.90", "port": 8080, "unit": 1, "function": 3, "transport": "rtu_over_tcp", "register_map": "abb_v1.7", "enabled": False, "allow_writes": False},
+        # address unknown: 192.0.2.90:8080 turned out to be the battery, not the
+        # wallbox (28.11.2026); stays off until the wallbox and its register map are found
+        {"id": "wallbox", "name": "ABB Terra AC 11", "kind": "abb_terra_ac", "host": "", "port": 8080, "unit": 1, "function": 3, "transport": "rtu_over_tcp", "register_map": "abb_v1.7", "enabled": False, "allow_writes": False},
     ]
 
 
@@ -166,6 +175,10 @@ class Settings:
                 # block later saves ("unbekannte Einstellung")
                 value = _known(value, default)
                 merged[key] = _merge(default, value) if key in stored else copy.deepcopy(default)
+            for dev in merged.get("devices") or []:
+                if blocked_host(dev.get("host")):
+                    # a saved entry from before 28.11.2026 pointed the wallbox at the battery
+                    dev.update(host="", enabled=False, allow_writes=False)
             self._cache = merged
         return copy.deepcopy(self._cache)
 
