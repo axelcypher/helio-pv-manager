@@ -15,22 +15,22 @@
   --header-h: 60px; --rail-w: 92px;
 
   /* colours, dark (default) */
-  --bg: #0d1015;
-  --surface: #151920;
-  --surface-2: #1c212a;
-  --surface-3: #262c37;
+  --bg: #111111;
+  --surface: #181818;
+  --surface-2: #202020;
+  --surface-3: #2a2a2a;
   --line: rgba(255, 255, 255, 0.07);
-  --line-strong: rgba(255, 255, 255, 0.12);
-  --text: #eaeef4;
-  --text-2: #a5aebc;
-  --text-3: #8c96a6;
-  --brand: #4a95e0;          /* structure: links, gauges, active nav */
-  --brand-strong: #6aaaf0;
-  --brand-soft: rgba(74, 149, 224, 0.14);
-  --on-brand: #06121f;
-  --header-bg: #10233a;
-  --header-text: #e8f1fb;
-  --header-dim: rgba(232, 241, 251, 0.66);
+  --line-strong: rgba(255, 255, 255, 0.13);
+  --text: #ededed;
+  --text-2: #a8a8a8;
+  --text-3: #8c8c8c;
+  --brand: #e6e6e6;          /* structure: links, gauges, active nav */
+  --brand-strong: #ffffff;
+  --brand-soft: rgba(255, 255, 255, 0.08);
+  --on-brand: #111111;
+  --header-bg: #111111;
+  --header-text: #ededed;
+  --header-dim: #a8a8a8;
   --grid: rgba(255, 255, 255, 0.06);
   --shadow: 0 0 0 1px var(--line);
   --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.45);
@@ -40,8 +40,8 @@
   --c-export: #3cc491;
   --c-bat: #3fa7e0;
   --c-ev: #a084ee;
-  --c-home: #eaeef4;
-  --load: #c5ccd8;
+  --c-home: #ededed;
+  --load: #cfcfcf;
   --soc-line: #7cc8ef;
   --ok: #3cc491; --warn: #f2b632; --err: #e8596e;
   /* text-safe variants (contrast on the surfaces) */
@@ -58,28 +58,28 @@
   color-scheme: dark;
 }
 :root[data-theme='light'] {
-  --bg: #f1f3f6;
+  --bg: #f0f0f0;
   --surface: #ffffff;
-  --surface-2: #f4f6f9;
-  --surface-3: #e9edf2;
-  --line: rgba(16, 24, 40, 0.07);
-  --line-strong: rgba(16, 24, 40, 0.14);
-  --text: #17202c;
-  --text-2: #586477;
-  --text-3: #5f6b7d;
-  --brand: #0b5394;
-  --brand-strong: #0a4a85;
-  --brand-soft: rgba(11, 83, 148, 0.09);
+  --surface-2: #f1f1f1;
+  --surface-3: #e6e6e6;
+  --line: rgba(0, 0, 0, 0.08);
+  --line-strong: rgba(0, 0, 0, 0.15);
+  --text: #141414;
+  --text-2: #5c5c5c;
+  --text-3: #666666;
+  --brand: #141414;
+  --brand-strong: #000000;
+  --brand-soft: rgba(0, 0, 0, 0.06);
   --on-brand: #ffffff;
-  --header-bg: #0b4a85;
-  --header-text: #ffffff;
-  --header-dim: rgba(255, 255, 255, 0.74);
-  --grid: rgba(16, 24, 40, 0.07);
+  --header-bg: #f0f0f0;
+  --header-text: #141414;
+  --header-dim: #5c5c5c;
+  --grid: rgba(0, 0, 0, 0.07);
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 2px 10px rgba(16, 24, 40, 0.04);
   --shadow-pop: 0 12px 32px rgba(16, 24, 40, 0.14);
   --c-pv: #e9a40f;
-  --c-home: #2a3342;
-  --load: #3d4757;
+  --c-home: #1a1a1a;
+  --load: #404040;
   --soc-line: #1678b0;
   --pv-text: #8a5d00; --ok-text: #0b7a52; --warn-text: #8a5d00; --err-text: #c0263f; --bat-text: #0e6b9e; --ev-text: #6a43cf;
   color-scheme: light;
@@ -515,3 +515,10 @@ details.expert > summary { cursor: pointer; font-weight: var(--fw-semibold); pad
 @media (max-width: 1100px) { .hero .flow-wrap { grid-template-columns: minmax(0, 1fr); gap: var(--s5); } }
 @media (max-width: 760px) { .dash { gap: var(--s6) var(--s4); } .metric dd { font-size: 26px; } }
 @media (max-width: 760px) { main { border-left: 0; } }
+
+/* header on the page background; the content area is framed with a rounded top-left corner */
+.app-site { border-left-color: var(--line-strong); }
+.app-header .sim-badge { background: var(--surface-3); color: var(--text-2); }
+.header-btn:hover { background: var(--surface-2); }
+main { background: var(--surface); border-top: 1px solid var(--line-strong); border-left-color: var(--line-strong); border-top-left-radius: 20px; }
+@media (max-width: 760px) { main { border-top: 0; border-radius: 0; background: none; } }

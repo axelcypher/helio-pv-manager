@@ -15,7 +15,7 @@ function store(value) {
 export function applyTheme(value = read()) {
   document.documentElement.dataset.theme = value
   const meta = document.querySelector('meta[name="theme-color"]')
-  if (meta) meta.setAttribute('content', value === 'light' ? '#0b4a85' : '#10233a')
+  if (meta) meta.setAttribute('content', value === 'light' ? '#f0f0f0' : '#111111')
   window.dispatchEvent(new Event('sonnenwerk-theme'))
 }
 
