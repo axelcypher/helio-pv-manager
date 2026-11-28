@@ -1,6 +1,7 @@
-"""Optional sign-in through authentik (OIDC). Locally the app runs without login
-(AUTH_MODE=none); with AUTH_MODE=oidc and OIDC_* set, every page and API call needs a
-session. Redirect URI to register in authentik: https://<host>/auth/callback"""
+"""Sign-in through authentik (OIDC). With AUTH_MODE=none the app runs without login. With
+AUTH_MODE=oidc and OIDC_* set, every page, API call and live stream needs a session on every
+host except the names in AUTH_OPEN_HOSTS (the LAN names): deny by default, so a public
+domain is always protected. Redirect URI to register: https://<public host>/auth/callback"""
 
 from __future__ import annotations
 
@@ -66,11 +67,24 @@ def build_router(config: Config) -> APIRouter:
 
     @router.get("/api/me")
     async def me(request: Request):
-        if not config.oidc_enabled:
+        if not login_required(request, config):
             return {"auth": "none", "user": None}
         return {"auth": "oidc", "user": request.session.get("user"), "provider": config.oidc_provider_name}
 
     return router
+
+
+def request_host(request: Request) -> str:
+    """Host the browser asked for, lower case, without port. Traefik passes it through."""
+    host = (request.headers.get("host") or "").strip().lower()
+    if host.startswith("["):
+        return host.split("]")[0] + "]"
+    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+
+
+def login_required(request: Request, config: Config) -> bool:
+    """Login is needed on every host except the explicitly open LAN names (deny by default)."""
+    return config.oidc_enabled and request_host(request) not in config.auth_open_hosts
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -79,7 +93,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         self.config = config
 
     async def dispatch(self, request: Request, call_next):
-        if not self.config.oidc_enabled:
+        if not login_required(request, self.config):
             return await call_next(request)
         path = request.url.path
         if path.startswith(PUBLIC_PREFIXES) or path == "/api/me" or request.session.get("user"):

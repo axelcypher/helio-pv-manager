@@ -184,3 +184,24 @@ def test_battery_host_is_never_polled(tmp_path):
     db.execute("INSERT INTO settings (key, value) VALUES ('devices', ?)", (json.dumps([conf]),))
     dev = next(d for d in Settings(db, Config()).get("devices") if d["id"] == "wallbox")
     assert dev["host"] == "" and not dev["enabled"] and not dev["allow_writes"]
+
+
+OIDC = dict(auth_mode="oidc", oidc_client_id="x", oidc_discovery_url="https://example.invalid/.well-known/openid-configuration")
+
+
+def test_login_only_on_public_host(tmp_path):
+    with make(tmp_path, auth_open_hosts=frozenset({"helio.lan"}), **OIDC) as c:
+        lan = {"host": "helio.lan"}
+        assert c.get("/api/live", headers=lan).status_code == 200
+        assert c.get("/api/me", headers=lan).json()["auth"] == "none"
+        assert c.get("/api/live", headers={"host": "helio.lan:443"}).status_code == 200
+        pub = {"host": "helio.example.org"}
+        for path in ("/api/live", "/api/settings", "/api/history/day", "/api/live/stream", "/api/history/export?period=day"):
+            assert c.get(path, headers=pub).status_code == 401, path
+        assert c.put("/api/settings/tariff", json={}, headers=pub).status_code in (401, 403)
+        assert c.get("/api/me", headers=pub).json()["auth"] == "oidc"
+        r = c.get("/", headers=pub, follow_redirects=False)
+        assert r.status_code in (302, 307) and "/auth/login" in r.headers["location"]
+        # anything that is not an explicitly open name needs a login (deny by default)
+        for host in ("helio.lan.evil.net", "203.0.113.25", "", "helio.lan@evil"):
+            assert c.get("/api/live", headers={"host": host}).status_code == 401, host

@@ -95,7 +95,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     app.add_middleware(AuthMiddleware, config=config)
     app.add_middleware(
         SessionMiddleware, secret_key=secret, session_cookie="helio_session",
-        https_only=config.oidc_enabled, same_site="lax", max_age=30 * 86400,
+        https_only=config.oidc_enabled, same_site="lax", max_age=config.session_max_age,
     )
 
     @app.middleware("http")

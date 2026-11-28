@@ -51,6 +51,10 @@ class Config:
     oidc_discovery_url: str = field(default_factory=lambda: os.environ.get("OIDC_DISCOVERY_URL", ""))
     oidc_provider_name: str = field(default_factory=lambda: os.environ.get("OIDC_PROVIDER_NAME", "authentik"))
     # optional: only members of this group may sign in (groups claim)
+    # hosts that stay open without login (LAN names); every other host needs a session
+    auth_open_hosts: frozenset = field(default_factory=lambda: frozenset(
+        h.strip().lower() for h in os.environ.get("AUTH_OPEN_HOSTS", "").split(",") if h.strip()))
+    session_max_age: int = field(default_factory=lambda: _int("SESSION_MAX_AGE_S", 7 * 86400))
     oidc_allowed_group: str = field(default_factory=lambda: os.environ.get("OIDC_ALLOWED_GROUP", ""))
     smtp_host: str = field(default_factory=lambda: os.environ.get("SMTP_HOST", ""))
     smtp_port: int = field(default_factory=lambda: _int("SMTP_PORT", 25))
