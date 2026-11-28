@@ -14,7 +14,7 @@ from .config import Config
 from .controller import de, MODES, ChargeController
 from .db import ENERGY_FIELDS, Database
 from .devices import AbbTerraAC, Driver, SmaEnergyMeter, SmaHybrid, SmaInverter, SmaStorage, make_driver
-from .energy import Accumulator
+from .energy import Accumulator, apply_day_counters
 from .notify import Notifier
 from .prices import fetch_prices, household_ct
 from .settings import Settings
@@ -214,6 +214,14 @@ class Engine:
     async def _book(self, snap: dict[str, Any], now: float) -> None:
         if snap["has_data"]:
             self.accumulator.add(now, snap)
+            # right after midnight the inverters may still report yesterday's day counter
+            local = datetime.fromtimestamp(now, self.zone)
+            if local.hour >= 1 and snap.get("inverters"):
+                counters = {k: (i.get("day_wh"), bool(i.get("hybrid"))) for k, i in snap["inverters"].items() if i.get("online")}
+                try:
+                    apply_day_counters(self.db, local.date().isoformat(), counters)
+                except Exception:  # booking must never stop the poll loop
+                    log.exception("Tageszähler nicht übernommen")
 
     def _snapshot(self, now: float) -> dict[str, Any]:
         inverters: dict[str, Any] = {}

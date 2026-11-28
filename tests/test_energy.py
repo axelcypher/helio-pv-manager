@@ -32,3 +32,19 @@ def test_accumulator_books_five_minute_rows_and_days():
     day = db.query("SELECT * FROM daily")
     assert len(day) == 1 and abs(day[0]["pv_wh"] - 245.8) < 1
     assert db.one("SELECT energy_wh FROM inverter_daily")["energy_wh"] > 245
+
+
+def test_day_counters_lift_generation_never_lower():
+    from helio.energy import apply_day_counters
+    db = Database(":memory:")
+    db.execute("INSERT INTO daily (day, pv_wh, bat_discharge_wh, source) VALUES ('2026-11-28', 300, 1000, 'live')")
+    db.execute("INSERT INTO inverter_daily (day, device, energy_wh, source) VALUES ('2026-11-28', 'sb30', 100, 'live')")
+    db.execute("INSERT INTO inverter_daily (day, device, energy_wh, source) VALUES ('2026-11-28', 'stp', 200, 'live')")
+    # started in the evening: the inverters know the whole day, the app only its last hours
+    assert apply_day_counters(db, "2026-11-28", {"sb30": (5500, False), "stp": (10300, True), "off": (None, False)})
+    inv = {r["device"]: r["energy_wh"] for r in db.query("SELECT device, energy_wh FROM inverter_daily")}
+    assert inv == {"sb30": 5500, "stp": 9300}  # hybrid: AC day yield minus measured battery discharge
+    assert db.one("SELECT pv_wh FROM daily")["pv_wh"] == 14800
+    # lower counters (e.g. reset) never reduce what was booked
+    assert not apply_day_counters(db, "2026-11-28", {"sb30": (10, False)})
+    assert db.one("SELECT pv_wh FROM daily")["pv_wh"] == 14800

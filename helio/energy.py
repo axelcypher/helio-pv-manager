@@ -275,3 +275,34 @@ def refresh_day(db: Database, day: str, zone: ZoneInfo, peak_pv: float | None = 
             "ON CONFLICT(day, input) DO UPDATE SET energy_wh=excluded.energy_wh, peak_w=excluded.peak_w, source=excluded.source",
             (day, inp["input"], inp["e"], inp["p"], inp["s"]),
         )
+
+
+def apply_day_counters(db: Database, day: str, counters: dict[str, tuple[float | None, bool]]) -> bool:
+    """Lift today's generation to the inverters' own day counters (30535).
+
+    The app only integrates energy from the moment it runs; whatever the inverters produced
+    before that (first start, restart, outage) is missing from its own sums. A plain inverter's
+    day counter is its PV yield; a hybrid's counts its AC output, battery included, so the
+    battery energy measured today is taken off. Values are only ever raised, never lowered."""
+    row = db.one("SELECT pv_wh, bat_discharge_wh FROM daily WHERE day=?", (day,))
+    if not row:
+        return False
+    changed = False
+    for dev, (wh, hybrid) in counters.items():
+        if wh is None or wh < 0:
+            continue
+        if hybrid:
+            wh = max(0.0, wh - (row["bat_discharge_wh"] or 0.0))
+        cur = db.one("SELECT energy_wh FROM inverter_daily WHERE day=? AND device=?", (day, dev))
+        if cur is None or (cur["energy_wh"] or 0.0) < wh - 1:
+            db.execute(
+                "INSERT INTO inverter_daily (day, device, energy_wh, peak_w, source) VALUES (?,?,?,NULL,'counter') "
+                "ON CONFLICT(day, device) DO UPDATE SET energy_wh=excluded.energy_wh",
+                (day, dev, round(wh, 1)),
+            )
+            changed = True
+    total = db.one("SELECT COALESCE(SUM(energy_wh), 0) AS e FROM inverter_daily WHERE day=?", (day,))["e"]
+    if total > (row["pv_wh"] or 0.0) + 1:
+        db.execute("UPDATE daily SET pv_wh=? WHERE day=?", (round(total, 1), day))
+        changed = True
+    return changed

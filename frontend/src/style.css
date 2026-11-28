@@ -170,7 +170,7 @@ input[aria-invalid='true'] { border-color: var(--err); }
 .checks li.bad::before { content: '✗ '; color: var(--err-text); }
 
 /* ---------- grid & cards ---------- */
-.dash { display: grid; gap: var(--s7) var(--s6); grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: stretch; }
+.dash { display: grid; gap: var(--s7) var(--s6); grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: start; }
 .c-3 { grid-column: span 3; } .c-4 { grid-column: span 4; } .c-5 { grid-column: span 5; } .c-6 { grid-column: span 6; }
 .c-7 { grid-column: span 7; } .c-8 { grid-column: span 8; } .c-9 { grid-column: span 9; } .c-12 { grid-column: span 12; }
 .grid { display: grid; gap: var(--gap); grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -255,7 +255,7 @@ input[aria-invalid='true'] { border-color: var(--err); }
 .gauge-unit { fill: var(--text-2); font-size: 15px; font-family: var(--font); }
 .gauge-scale { fill: var(--text-3); font-size: 12px; font-family: var(--font); }
 .gauge-caption { fill: var(--text-2); font-size: 13px; text-anchor: middle; font-family: var(--font); }
-.gen-grid { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: var(--s5); align-items: center; flex: 1; }
+.gen-grid { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: var(--s5); align-items: start; }
 .minis { display: flex; flex-direction: column; gap: var(--s3); }
 .mini { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s3); align-items: end; }
 .mini-label { font-size: var(--fs-xs); color: var(--text-3); margin-top: 2px; }
