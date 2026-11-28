@@ -131,28 +131,38 @@ export function Charging({ live }) {
         </details>
       </Card>
 
-      <Card title="Ladevorgänge" class="span-2">
+      <Sessions sessions={sessions} />
+    </div>
+  )
+}
+
+/** Charging sessions: newest first, sessions without energy hidden, ten at a time. */
+function Sessions({ sessions }) {
+  const [shown, setShown] = useState(10)
+  const real = (sessions || []).filter((x) => !x.end_ts || x.energy_wh >= 50)
+  return (
+      <Card title="Ladevorgänge" class="span-2" subtitle="Angesteckt = wie lange das Auto an der Wallbox hing">
         <div class="table-wrap">
-          <table>
-            <thead><tr><th>Beginn</th><th>Dauer</th><th>Energie</th><th>aus PV</th><th>aus Batterie</th><th>max.</th><th>Kosten</th></tr></thead>
+          <table class="stack-table">
+            <thead><tr><th>Beginn</th><th>Angesteckt</th><th>Energie</th><th>aus PV</th><th>aus Batterie</th><th>max.</th><th>Kosten</th></tr></thead>
             <tbody>
-              {(sessions || []).map((x) => (
-                <tr>
-                  <td>{dateTime(x.start_ts)}{!x.end_ts && <span class="tag live">läuft</span>}</td>
-                  <td>{duration((x.end_ts || Date.now() / 1000) - x.start_ts)}</td>
-                  <td>{kwh(x.energy_wh)}</td>
-                  <td>{x.energy_wh ? `${num((x.pv_wh / x.energy_wh) * 100)} %` : '–'}</td>
-                  <td>{x.energy_wh ? `${num((x.bat_wh / x.energy_wh) * 100)} %` : '–'}</td>
-                  <td>{power(x.max_power_w)}</td>
-                  <td>{eur(x.cost_eur)}</td>
+              {real.slice(0, shown).map((x) => (
+                <tr key={x.start_ts}>
+                  <td class="st-title">{dateTime(x.start_ts)}{!x.end_ts && <span class="tag live">läuft</span>}</td>
+                  <td data-label="Angesteckt">{duration((x.end_ts || Date.now() / 1000) - x.start_ts)}</td>
+                  <td data-label="Energie">{kwh(x.energy_wh)}</td>
+                  <td data-label="aus PV">{x.energy_wh ? `${num((x.pv_wh / x.energy_wh) * 100)} %` : '–'}</td>
+                  <td data-label="aus Batterie">{x.energy_wh ? `${num((x.bat_wh / x.energy_wh) * 100)} %` : '–'}</td>
+                  <td data-label="max.">{power(x.max_power_w)}</td>
+                  <td data-label="Kosten">{eur(x.cost_eur)}</td>
                 </tr>
               ))}
-              {sessions && !sessions.length && <tr><td colspan="7" class="muted">Noch keine Ladevorgänge.</td></tr>}
+              {sessions && !real.length && <tr><td colspan="7" class="muted">Noch keine Ladevorgänge.</td></tr>}
             </tbody>
           </table>
         </div>
+        {real.length > shown && <div class="btn-row"><button class="btn small" onClick={() => setShown((n) => n + 20)}>Ältere anzeigen ({real.length - shown})</button></div>}
       </Card>
-    </div>
   )
 }
 

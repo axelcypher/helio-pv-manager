@@ -6,17 +6,18 @@ import { CanvasRenderer } from 'echarts/renderers'
 
 echarts.use([LineChart, BarChart, PieChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, MarkLineComponent, CanvasRenderer])
 
+// energy colours of the design system (style.css), for canvas charts
 export const COLORS = {
-  pv: '#ffb703',
-  load: '#c9ced8',
-  import: '#ef476f',
-  export: '#06d6a0',
-  charge: '#4cc9f0',
-  discharge: '#4895ef',
-  soc: '#90e0ef',
-  ev: '#b388ff',
-  price: '#f4a261',
-  inv: ['#ffb703', '#fb8500', '#ffd166', '#e9c46a'],
+  pv: '#f2b632',
+  load: '#c5ccd8',
+  import: '#e8596e',
+  export: '#3cc491',
+  charge: '#3fa7e0',
+  discharge: '#2f7fc4',
+  soc: '#7cc8ef',
+  ev: '#a084ee',
+  price: '#e98f4f',
+  inv: ['#f2b632', '#2fb8a6', '#9b7cf0', '#ef7f5a', '#58a6f0', '#9fcf4a', '#e46aa7', '#c9a35a'],
 }
 
 function themeVars() {
@@ -28,14 +29,18 @@ function themeVars() {
     tooltipText: s.getPropertyValue('--text').trim() || '#e6e9ef',
     load: s.getPropertyValue('--load').trim() || COLORS.load,
     soc: s.getPropertyValue('--soc-line').trim() || COLORS.soc,
+    brand: s.getPropertyValue('--brand').trim() || '#4a95e0',
+    surface3: s.getPropertyValue('--surface-3').trim() || '#262c37',
   }
 }
+
+export { themeVars }
 
 export function baseOption(extra = {}) {
   const t = themeVars()
   return {
     animationDuration: 400,
-    textStyle: { fontFamily: 'inherit', color: t.text },
+    textStyle: { fontFamily: "'Jost Variable', system-ui, sans-serif", color: t.text },
     // the legend wraps instead of paging, so no series hides behind "1/3" on a phone
     grid: { left: 8, right: 12, top: window.innerWidth < 520 ? 92 : 56, bottom: 8, containLabel: true },
     legend: { top: 0, left: 0, right: 0, textStyle: { color: t.text, fontSize: 12 }, itemWidth: 12, itemHeight: 8, icon: 'roundRect', type: 'plain' },
@@ -44,7 +49,7 @@ export function baseOption(extra = {}) {
       backgroundColor: t.tooltipBg,
       borderWidth: 0,
       textStyle: { color: t.tooltipText, fontSize: 12 },
-      extraCssText: 'border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.35);',
+      extraCssText: 'border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.28);padding:10px 12px;',
     },
     ...extra,
     _theme: t,

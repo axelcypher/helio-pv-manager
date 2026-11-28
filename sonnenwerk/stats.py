@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import bisect
+import time
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from .db import ENERGY_FIELDS, Database
+
 from .prices import household_ct
-from .timeutil import day_bounds
+from .timeutil import BUCKET, day_bounds
 
 MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
 
@@ -35,6 +37,7 @@ class Stats:
         self.db = db
         self.zone = zone
         self.get_tariff = get_tariff
+        self._orientation: tuple[tuple[int, int], dict] | None = None
 
     # --- euro ---------------------------------------------------------------------------
     def _prices(self, start: int, end: int) -> tuple[list[int], list[float]]:
@@ -106,6 +109,11 @@ class Stats:
             "SELECT ts, device, power_w, energy_wh FROM inverter_samples WHERE ts >= ? AND ts < ? ORDER BY ts", (start, end)
         ):
             inv.setdefault(r["device"], []).append([r["ts"], r["power_w"], r["energy_wh"]])
+        inputs: dict[str, list] = {}
+        for r in self.db.query(
+            "SELECT ts, input, power_w, energy_wh FROM input_samples WHERE ts >= ? AND ts < ? ORDER BY ts", (start, end)
+        ):
+            inputs.setdefault(r["input"], []).append([r["ts"], r["power_w"], r["energy_wh"]])
         daily = self.db.one("SELECT * FROM daily WHERE day=?", (day,))
         totals = {f: (daily or {}).get(f, 0.0) for f in ENERGY_FIELDS}
         stamps, prices = self._prices(start, end)
@@ -115,6 +123,8 @@ class Stats:
             "points": points,
             "inverters": inv,
             "inverter_totals": self._inverter_totals("day = ?", (day,)),
+            "inputs": inputs,
+            "input_totals": self._input_totals("day = ?", (day,)),
             "totals": totals,
             "peak_w": (daily or {}).get("pv_peak_w"),
             "soc_min": (daily or {}).get("soc_min"),
@@ -130,6 +140,61 @@ class Stats:
             r["device"]: r["e"]
             for r in self.db.query(f"SELECT device, SUM(energy_wh) AS e FROM inverter_daily WHERE {where} GROUP BY device", params)
         }
+
+    def _input_totals(self, where: str, params: tuple) -> dict[str, float]:
+        return {
+            r["input"]: r["e"]
+            for r in self.db.query(f"SELECT input, SUM(energy_wh) AS e FROM input_daily WHERE {where} GROUP BY input", params)
+        }
+
+    def input_orientation(self, days: int = 14) -> dict[str, dict[str, Any]]:
+        """Guess the orientation of each PV input from when in the day it produces: the
+        energy-weighted mean time of day against the plant's own (taken as south). Morning
+        inputs face east, afternoon inputs west. The result changes slowly, so it is kept
+        for an hour."""
+        now = int(time.time())
+        key = (days, now // 3600)
+        if self._orientation and self._orientation[0] == key:
+            return self._orientation[1]
+        out = self._orientation_uncached(now - days * 86400)
+        self._orientation = (key, out)
+        return out
+
+    def _orientation_uncached(self, since: int) -> dict[str, dict[str, Any]]:
+        rows = self.db.query(
+            "SELECT input, ts, energy_wh FROM input_samples WHERE ts >= ? AND energy_wh > 0", (since,)
+        )
+        acc: dict[str, list[float]] = {}
+        total = [0.0, 0.0]
+        for r in rows:
+            local = datetime.fromtimestamp(r["ts"] + BUCKET // 2, self.zone)
+            hour = local.hour + local.minute / 60
+            e = r["energy_wh"]
+            a = acc.setdefault(r["input"], [0.0, 0.0])
+            a[0] += hour * e
+            a[1] += e
+            total[0] += hour * e
+            total[1] += e
+        if not total[1]:
+            return {}
+        noon = total[0] / total[1]
+        out = {}
+        for key, (he, e) in acc.items():
+            if e < 50:  # too little energy to tell
+                continue
+            shift = he / e - noon
+            if shift <= -1.0:
+                guess = "Ost"
+            elif shift <= -0.4:
+                guess = "Südost"
+            elif shift < 0.4:
+                guess = "Süd"
+            elif shift < 1.0:
+                guess = "Südwest"
+            else:
+                guess = "West"
+            out[key] = {"orientation": guess, "shift_h": round(shift, 2), "energy_wh": round(e, 1)}
+        return out
 
     def _range(self, first: str, last_excl: str, group: str, label) -> dict[str, Any]:
         rows = self.db.query("SELECT * FROM daily WHERE day >= ? AND day < ? ORDER BY day", (first, last_excl))
@@ -149,6 +214,11 @@ class Stats:
             k = group_key(r["day"], group)
             inv.setdefault(r["device"], {})
             inv[r["device"]][k] = inv[r["device"]].get(k, 0.0) + (r["energy_wh"] or 0)
+        inputs: dict[str, dict[str, float]] = {}
+        for r in self.db.query("SELECT day, input, energy_wh FROM input_daily WHERE day >= ? AND day < ?", (first, last_excl)):
+            k = group_key(r["day"], group)
+            inputs.setdefault(r["input"], {})
+            inputs[r["input"]][k] = inputs[r["input"]].get(k, 0.0) + (r["energy_wh"] or 0)
         totals = _sum(rows)
         lo = max(first, "1970-01-02")
         hi = min(last_excl, "2200-01-01")
@@ -158,6 +228,8 @@ class Stats:
             "buckets": buckets,
             "inverters": inv,
             "inverter_totals": self._inverter_totals("day >= ? AND day < ?", (first, last_excl)),
+            "inputs": inputs,
+            "input_totals": self._input_totals("day >= ? AND day < ?", (first, last_excl)),
             "totals": totals,
             "kpi": kpis(totals),
             "finance": self.finance(start, end, rows),

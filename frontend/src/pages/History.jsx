@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'preact/hooks'
 import { useApi } from '../api'
 import { Chart, COLORS } from '../components/Chart'
-import { dayOption, periodOption, inverterDayOption, inverterPeriodOption } from '../components/options'
+import { dayOption, periodOption, inverterDayOption, inverterPeriodOption, roofSeries } from '../components/options'
 import { Card, Stat, Ring, Empty } from '../components/ui'
 import { usePeriod, PeriodNav } from '../components/Period'
 import { kwh, energy, power, num, eur, todayIso } from '../format'
@@ -16,6 +16,10 @@ export function History({ live, params }) {
   const site = settings?.settings?.site
   const names = useMemo(() => Object.fromEntries((live?.devices || []).map((d) => [d.id, d.name])), [live?.devices?.length])
   const main = useMemo(() => (data && data.period === period ? (period === 'day' ? dayOption(data) : periodOption(data)) : null), [data, period])
+  const [roofs] = useApi('/api/roofs')
+  const areaNames = useMemo(() => Object.fromEntries((roofs?.areas || []).map((a) => [a.id, a.name])), [roofs])
+  const roofData = useMemo(() => (data && data.period === period && roofs ? roofSeries(data, roofs.areas) : null), [data, period, roofs])
+  const roof = useMemo(() => (roofData ? (period === 'day' ? inverterDayOption(roofData, areaNames) : inverterPeriodOption(roofData, areaNames)) : null), [roofData, period, areaNames])
   const inv = useMemo(() => (data && data.period === period ? (period === 'day' ? inverterDayOption(data, names) : inverterPeriodOption(data, names)) : null), [data, period, names])
 
   const t = data?.totals || {}
@@ -35,7 +39,7 @@ export function History({ live, params }) {
         <Stat label="Netzbezug" color={COLORS.import} value={energy(t.import_wh)} />
         <Stat label="Einspeisung" color={COLORS.export} value={energy(t.export_wh)} />
         <Stat label="Batterie geladen" color={COLORS.charge} value={energy(t.bat_charge_wh)} sub={`entladen ${energy(t.bat_discharge_wh)}`} />
-        <Stat label="Eigenverbrauch" color={COLORS.pv} value={energy(k.self_consumption_wh)} />
+        <Stat label="Selbst genutzt" color={COLORS.pv} value={energy(k.self_consumption_wh)} sub="direkt verbraucht + in die Batterie" />
         {site?.pv_kwp > 0 && <Stat label="Spezifischer Ertrag" value={`${num((t.pv_wh || 0) / 1000 / site.pv_kwp, 2)} kWh/kWp`} sub={`bei ${num(site.pv_kwp, 1)} kWp`} />}
         {site?.co2_g_per_kwh > 0 && <Stat label="CO₂ vermieden" value={co2((t.pv_wh || 0) / 1000 * site.co2_g_per_kwh)} sub={`${num(site.co2_g_per_kwh)} g je kWh`} />}
       </div>
@@ -65,6 +69,10 @@ export function History({ live, params }) {
           )}
         </Card>
       </div>
+
+      <Card title="Dachflächen" href="#/einstellungen?s=daecher" subtitle={Object.entries(roofData?.inverter_totals || {}).map(([id, wh]) => `${areaNames[id] || id}: ${kwh(wh)}`).join(' · ')}>
+        {roofData && hasData && Object.keys(roofData.inverters).length ? <Chart option={roof} height={260} /> : <Empty>Für diesen Zeitraum liegen keine Werte je Dachfläche vor. Sie werden seit dem Update mitgeschrieben.</Empty>}
+      </Card>
 
       <Card title="Wechselrichter" subtitle={Object.entries(data?.inverter_totals || {}).map(([id, wh]) => `${names[id] || id}: ${kwh(wh)}`).join(' · ')}>
         {data && hasData && Object.keys(data.inverters || {}).length ? <Chart option={inv} height={260} /> : <Empty>Keine Wechselrichter-Daten für diesen Zeitraum.</Empty>}

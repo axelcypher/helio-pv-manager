@@ -478,6 +478,7 @@ class Engine:
             cutoff = int(time.time()) - int(r["samples_days"]) * 86400
             out["samples"] = self.db.execute("DELETE FROM samples WHERE ts < ?", (cutoff,)).rowcount
             self.db.execute("DELETE FROM inverter_samples WHERE ts < ?", (cutoff,))
+            self.db.execute("DELETE FROM input_samples WHERE ts < ?", (cutoff,))
         if r.get("events_days"):
             cutoff = int(time.time()) - int(r["events_days"]) * 86400
             out["events"] = self.db.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount
@@ -499,7 +500,8 @@ class Engine:
 
     def purge_source(self, source: str) -> dict[str, int]:
         out = {}
+        self.stats._orientation = None
         with self.db.tx() as conn:
-            for table in ("samples", "inverter_samples", "daily", "inverter_daily", "events", "ev_sessions"):
+            for table in ("samples", "inverter_samples", "input_samples", "daily", "inverter_daily", "input_daily", "events", "ev_sessions"):
                 out[table] = conn.execute(f"DELETE FROM {table} WHERE source=?", (source,)).rowcount
         return out

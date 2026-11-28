@@ -35,6 +35,8 @@ class Bucket:
     last_power: dict[str, float] = field(default_factory=dict)
     integrated: dict[str, float] = field(default_factory=dict)
     inv_integrated: dict[str, float] = field(default_factory=dict)
+    # per PV input (MPPT), key "<device>:A" / "<device>:B"
+    inp_integrated: dict[str, float] = field(default_factory=dict)
     load_from_ac: bool = False
     power_sum: dict[str, float] = field(default_factory=dict)
     soc_last: float | None = None
@@ -82,6 +84,7 @@ class Accumulator:
         if snap.get("load_from_ac"):
             b.load_from_ac = True
         inv = {k: v.get("power_w", 0.0) for k, v in snap.get("inverters", {}).items()}
+        inp = pv_inputs(snap)
         if b.last_ts is not None:
             dt = min(ts - b.last_ts, 30.0)
             for key, p in powers.items():
@@ -90,8 +93,11 @@ class Accumulator:
             for key, p in inv.items():
                 prev = b.last_power.get("inv:" + key, p)
                 b.inv_integrated[key] = b.inv_integrated.get(key, 0.0) + (prev + p) / 2 * dt / 3600
+            for key, p in inp.items():
+                prev = b.last_power.get("inp:" + key, p)
+                b.inp_integrated[key] = b.inp_integrated.get(key, 0.0) + (prev + p) / 2 * dt / 3600
         b.last_ts = ts
-        b.last_power = dict(powers) | {"inv:" + k: v for k, v in inv.items()}
+        b.last_power = dict(powers) | {"inv:" + k: v for k, v in inv.items()} | {"inp:" + k: v for k, v in inp.items()}
         for key, p in powers.items():
             b.power_sum[key] = b.power_sum.get(key, 0.0) + p
         b.samples += 1
@@ -144,8 +150,13 @@ class Accumulator:
         energies["ev_pv_wh"], energies["ev_bat_wh"] = split_ev(
             energies["pv_wh"], energies["load_wh"], energies["ev_wh"], energies["bat_discharge_wh"]
         )
+        inp_energy = dict(b.inp_integrated)
         if self._first:
             self._first = False
+            for key in inp_energy:
+                old = self.db.one("SELECT energy_wh FROM input_samples WHERE ts=? AND input=? AND source=?", (b.start, key, self.source))
+                if old and old["energy_wh"]:
+                    inp_energy[key] += old["energy_wh"]
             prev = self.db.one("SELECT * FROM samples WHERE ts=? AND source=?", (b.start, self.source))
             if prev:
                 for k in list(energies):
@@ -156,6 +167,7 @@ class Accumulator:
                         inv_energy[dev] += old["energy_wh"]
         row.update({k: round(v, 2) for k, v in energies.items()})
         write_sample(self.db, row, {k: (round(v, 2), b.last_power.get("inv:" + k)) for k, v in inv_energy.items()})
+        write_inputs(self.db, b.start, {k: (round(v, 2), b.last_power.get("inp:" + k)) for k, v in inp_energy.items()}, self.source)
         refresh_day(self.db, local_day(b.start, self.zone), self.zone, peak_pv=b.peak_pv)
         return row
 
@@ -165,6 +177,29 @@ class Accumulator:
         row = self._close(self.bucket)
         self.bucket = None
         return row
+
+
+def pv_inputs(snap: dict[str, Any]) -> dict[str, float]:
+    """DC power per PV input of every inverter in a snapshot (offline inputs are left out)."""
+    out: dict[str, float] = {}
+    for dev, inv in (snap.get("inverters") or {}).items():
+        values = inv.get("values") or {}
+        if not inv.get("online", True):
+            continue
+        for letter in ("a", "b"):
+            p = values.get(f"dc_power_{letter}_w")
+            if p is not None:
+                out[f"{dev}:{letter.upper()}"] = max(0.0, float(p))
+    return out
+
+
+def write_inputs(db: Database, ts: int, inputs: dict[str, tuple[float, float | None]], source: str = "live") -> None:
+    for key, (energy, power) in inputs.items():
+        db.execute(
+            "INSERT INTO input_samples (ts, input, power_w, energy_wh, source) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(ts, input) DO UPDATE SET power_w=excluded.power_w, energy_wh=excluded.energy_wh, source=excluded.source",
+            (ts, key, power, energy, source),
+        )
 
 
 def _delta(start: float | None, end: float | None, max_w: float) -> float | None:
@@ -229,4 +264,14 @@ def refresh_day(db: Database, day: str, zone: ZoneInfo, peak_pv: float | None = 
             "INSERT INTO inverter_daily (day, device, energy_wh, peak_w, source) VALUES (?,?,?,?,?) "
             "ON CONFLICT(day, device) DO UPDATE SET energy_wh=excluded.energy_wh, peak_w=excluded.peak_w, source=excluded.source",
             (day, inv["device"], inv["e"], inv["p"], inv["s"]),
+        )
+    for inp in db.query(
+        "SELECT input, SUM(energy_wh) AS e, MAX(power_w) AS p, MIN(source) AS s FROM input_samples "
+        "WHERE ts >= ? AND ts < ? GROUP BY input",
+        (start, end),
+    ):
+        db.execute(
+            "INSERT INTO input_daily (day, input, energy_wh, peak_w, source) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(day, input) DO UPDATE SET energy_wh=excluded.energy_wh, peak_w=excluded.peak_w, source=excluded.source",
+            (day, inp["input"], inp["e"], inp["p"], inp["s"]),
         )

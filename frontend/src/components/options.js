@@ -22,7 +22,7 @@ export function dayOption(day, { compact = false } = {}) {
   const start = day?.key ? new Date(day.key + 'T00:00:00').getTime() : undefined
   return {
     ...o,
-    legend: { ...o.legend, show: !compact || window.innerWidth > 520 },
+    legend: { ...o.legend, show: !compact || window.innerWidth > 520, selected: { 'Batterie laden': false, 'Batterie entladen': false, Auto: pts.some((p) => (p.ev_w || 0) > 50) } },
     tooltip: {
       ...o.tooltip,
       valueFormatter: undefined,
@@ -120,4 +120,26 @@ export function priceOption(prices, tariffCt) {
     series: [{ name: 'Börsenpreis', type: 'line', step: 'start', showSymbol: false, color: COLORS.price, areaStyle: { opacity: 0.15 },
       data: (prices || []).map(([ts, eur]) => [ts * 1000, Math.round(eur) / 10]) }],
   }
+}
+
+/** Sums per-input series into roof areas, in the shape the inverter charts take. */
+export function roofSeries(data, areas) {
+  const inputs = data?.inputs || {}
+  const out = {}
+  const totals = {}
+  for (const a of areas || []) {
+    const members = a.inputs.filter((k) => inputs[k])
+    if (!members.length) continue
+    totals[a.id] = a.inputs.reduce((s, k) => s + (data?.input_totals?.[k] || 0), 0)
+    if (data.period === 'day') {
+      const byTs = new Map()
+      for (const k of members) for (const r of inputs[k]) byTs.set(r[0], (byTs.get(r[0]) || 0) + (r[1] || 0))
+      out[a.id] = [...byTs.entries()].sort((x, y) => x[0] - y[0])
+    } else {
+      const m = {}
+      for (const k of members) for (const [key, wh] of Object.entries(inputs[k])) m[key] = (m[key] || 0) + wh
+      out[a.id] = m
+    }
+  }
+  return { ...data, inverters: out, inverter_totals: totals }
 }

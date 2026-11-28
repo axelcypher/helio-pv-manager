@@ -20,6 +20,17 @@ TZ = ZoneInfo("Europe/Berlin")
 # kWp and AC limit per generator: the two Sunny Boys and the PV inputs of the Sunny
 # Tripower 8.0 SE (hybrid with the battery)
 ARRAYS = {"sb30": (3.4, 3000.0), "sb40": (4.6, 4000.0), "stp80": (8.8, 8000.0)}
+# how input A leans against input B over the day: >0 east (A strong in the morning),
+# <0 west; 0 = both inputs face the same way
+INPUT_TILT = {"sb30": 0.3, "sb40": 0.0, "stp80": -0.25}
+
+
+def input_share(array: str, ts: float) -> float:
+    """Share of an inverter's DC power on input A (the rest is input B)."""
+    dt = datetime.fromtimestamp(ts, timezone.utc)
+    solar_hour = dt.hour + dt.minute / 60 + 0.67  # 10 °E
+    share = 0.5 + INPUT_TILT.get(array, 0.0) * (12.0 - solar_hour) / 4
+    return max(0.1, min(0.9, share))
 
 
 def sun_elevation(ts: float) -> float:

@@ -4,10 +4,10 @@ import { Card, Field, Toggle, Notice, Segmented, Stat, DecimalInput } from '../c
 import { num, dateTime, ago, bytes } from '../format'
 import { ThemeSwitch } from '../theme'
 
-const SECTIONS = [['geraete', 'Geräte'], ['tarif', 'Tarif'], ['benachrichtigungen', 'Benachrichtigungen'], ['import', 'Import'], ['system', 'System']]
+const SECTIONS = [['geraete', 'Geräte'], ['daecher', 'Dachflächen'], ['tarif', 'Tarif'], ['benachrichtigungen', 'Benachrichtigungen'], ['import', 'Import'], ['system', 'System']]
 
 export function SettingsPage({ live, params }) {
-  const [section, setSection] = useState(params.get('s') || 'geraete')
+  const [section, setSection] = useState(params.get('s') || params.get('abschnitt') || 'geraete')
   const [data, error, reload, setData] = useApi('/api/settings')
   const [msg, setMsg] = useState(null)
   const save = async (key, value) => {
@@ -28,11 +28,118 @@ export function SettingsPage({ live, params }) {
       <a class="btn ghost small mobile-only" href="#/ereignisse">Ereignisse ansehen</a>
       {msg && <Notice kind={msg.kind === 'ok' ? 'ok' : 'error'}>{msg.text}</Notice>}
       {section === 'geraete' && <Devices devices={s.devices} meta={data.meta} live={live} save={save} />}
+      {section === 'daecher' && <Roofs roofs={s.roofs || []} save={save} />}
       {section === 'tarif' && <Tariff tariff={s.tariff} save={save} meta={data.meta} />}
       {section === 'benachrichtigungen' && <Notifications conf={s.notifications} meta={data.meta} save={save} />}
       {section === 'import' && <Import />}
       {section === 'system' && <System settings={s} meta={data.meta} save={save} />}
     </div>
+  )
+}
+
+const ORIENTATIONS = ['', 'Ost', 'Südost', 'Süd', 'Südwest', 'West', 'Nord']
+
+function slug(name, taken) {
+  const base = (name || 'dach').toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24).replace(/-$/, '') || 'dach'
+  let id = base
+  for (let n = 2; taken.has(id); n++) id = `${base}-${n}`
+  return id
+}
+
+function fmtInput(i) {
+  if (!i.online || i.power_w == null) return 'offline'
+  const parts = [`${num(i.power_w / 1000, 2)} kW`]
+  if (i.voltage_v != null) parts.push(`${num(i.voltage_v, 0)} V`)
+  if (i.current_a != null) parts.push(`${num(i.current_a, 1)} A`)
+  return parts.join(' · ')
+}
+
+/** Named roof areas: which inverter inputs feed which roof. */
+function Roofs({ roofs, save }) {
+  const [ov] = useApi('/api/roofs', [], 15000)
+  const [rows, setRows] = useState(roofs)
+  useEffect(() => setRows(roofs), [roofs])
+  const inputs = ov?.inputs || []
+  const owner = {}
+  rows.forEach((r, idx) => r.inputs.forEach((k) => { owner[k] = idx }))
+  const upd = (idx, patch) => setRows((rs) => rs.map((r, j) => (j === idx ? { ...r, ...patch } : r)))
+  const toggle = (idx, key) => upd(idx, { inputs: rows[idx].inputs.includes(key) ? rows[idx].inputs.filter((k) => k !== key) : [...rows[idx].inputs, key] })
+  const add = () => setRows((rs) => {
+    const name = `Dach ${rs.length + 1}`
+    return [...rs, { id: slug(name, new Set(rs.map((r) => r.id))), name, inputs: [], kwp: null, orientation: '' }]
+  })
+  /** One area per guessed direction; inputs without a guess stay on their own. */
+  const suggest = () => {
+    const ids = new Set()
+    const groups = new Map()
+    for (const i of inputs) {
+      const key = i.suggestion || i.id
+      if (!groups.has(key)) groups.set(key, { name: i.suggestion ? `Dach ${i.suggestion}` : i.label, orientation: i.suggestion || '', inputs: [] })
+      groups.get(key).inputs.push(i.id)
+    }
+    setRows([...groups.values()].map((g) => {
+      const id = slug(g.name, ids); ids.add(id)
+      return { id, name: g.name.slice(0, 40), inputs: g.inputs, kwp: null, orientation: g.orientation }
+    }))
+  }
+  return (
+    <>
+      <Card title="Eingänge der Wechselrichter" subtitle="Jeder Eingang (MPP-Tracker) hängt an einer Modulgruppe. Die Himmelsrichtung schätzt Sonnenwerk aus dem Tagesverlauf der letzten 14 Tage.">
+        {!ov ? <div class="skeleton" style={{ height: 120 }} /> : inputs.length === 0 ? <p class="muted">Noch keine Eingangsdaten. Sie erscheinen, sobald die Wechselrichter erreichbar sind.</p> : (
+          <div class="table-wrap">
+            <table class="stack-table">
+              <thead><tr><th>Eingang</th><th>Jetzt</th><th class="num">Heute</th><th>Vermutete Richtung</th><th>Dachfläche</th></tr></thead>
+              <tbody>
+                {inputs.map((i) => (
+                  <tr key={i.id}>
+                    <td class="st-title">{i.label}</td>
+                    <td data-label="Jetzt" class="muted">{fmtInput(i)}</td>
+                    <td data-label="Heute" class="num">{i.today_wh != null ? `${num(i.today_wh / 1000, 1)} kWh` : '–'}</td>
+                    <td data-label="Vermutete Richtung">{i.suggestion ? <span class="chip" title={i.shift_h != null ? `Schwerpunkt ${i.shift_h > 0 ? '+' : ''}${num(i.shift_h, 1)} h gegenüber der Gesamtanlage (relativ geschätzt)` : ''}>{i.suggestion}</span> : <span class="muted">noch unklar</span>}</td>
+                    <td data-label="Dachfläche">{owner[i.id] != null ? rows[owner[i.id]].name : <span class="muted">nicht zugeordnet</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      <Card title="Dachflächen" subtitle="Ohne eigene Einteilung zeigt das Dashboard jeden Eingang als eigene Fläche." actions={inputs.length > 0 && <button class="btn small" onClick={suggest}>Vorschlag übernehmen</button>}>
+        {rows.length === 0 && <p class="muted">Noch keine Dachflächen angelegt.</p>}
+        {rows.map((r, idx) => (
+          <div class="roof-edit" key={r.id}>
+            <div class="form-grid">
+              <Field label="Name"><input maxLength={40} value={r.name} onInput={(e) => upd(idx, { name: e.currentTarget.value })} /></Field>
+              <Field label="Ausrichtung">
+                <select value={r.orientation || ''} onChange={(e) => upd(idx, { orientation: e.currentTarget.value })}>
+                  {ORIENTATIONS.map((o) => <option key={o} value={o}>{o || 'keine Angabe'}</option>)}
+                </select>
+              </Field>
+              <Field label="Leistung (kWp)" hint="optional"><DecimalInput optional min={0} max={100} value={r.kwp} onValue={(v) => upd(idx, { kwp: v })} /></Field>
+            </div>
+            <div class="input-picks" role="group" aria-label={`Eingänge für ${r.name}`}>
+              {inputs.map((i) => {
+                const taken = owner[i.id] != null && owner[i.id] !== idx
+                return (
+                  <label key={i.id} class={`input-pick${taken ? ' taken' : ''}`} title={taken ? `gehört zu ${rows[owner[i.id]].name}` : ''}>
+                    <input type="checkbox" checked={r.inputs.includes(i.id)} disabled={taken} onChange={() => toggle(idx, i.id)} />
+                    {i.label}
+                  </label>
+                )
+              })}
+              {r.inputs.filter((k) => !inputs.some((i) => i.id === k)).map((k) => (
+                <label key={k} class="input-pick"><input type="checkbox" checked onChange={() => toggle(idx, k)} />{k}</label>
+              ))}
+            </div>
+            <div class="btn-row"><button class="btn ghost small" onClick={() => setRows((rs) => rs.filter((_, j) => j !== idx))}>Entfernen</button></div>
+          </div>
+        ))}
+        <div class="btn-row">
+          <button class="btn" onClick={add} disabled={rows.length >= 12}>Dachfläche hinzufügen</button>
+          <button class="btn primary" onClick={() => save('roofs', rows.map((r) => ({ ...r, name: r.name.trim(), kwp: r.kwp || null, orientation: r.orientation || null })))}>Dachflächen speichern</button>
+        </div>
+      </Card>
+    </>
   )
 }
 
@@ -306,6 +413,8 @@ function System({ settings, meta, save }) {
         <div class="form-grid">
           <Field label="Name"><input value={site.name} onInput={(e) => setSite({ ...site, name: e.currentTarget.value })} /></Field>
           <Field label="PV-Leistung (kWp)" hint="für den spezifischen Ertrag"><DecimalInput value={site.pv_kwp} onValue={(v) => setSite((x) => ({ ...x, pv_kwp: v }))} /></Field>
+          <Field label="Batteriekapazität (kWh)"><DecimalInput min={0} value={site.battery_kwh} onValue={(v) => setSite((x) => ({ ...x, battery_kwh: v }))} /></Field>
+          <Field label="Inbetriebnahme"><input type="date" value={site.commissioned || ''} onInput={(e) => setSite({ ...site, commissioned: e.currentTarget.value })} /></Field>
           <Field label="CO₂ je kWh Netzstrom (g)" hint="Umweltbundesamt, Strommix 2023: 380 g"><DecimalInput value={site.co2_g_per_kwh} onValue={(v) => setSite((x) => ({ ...x, co2_g_per_kwh: v }))} /></Field>
         </div>
         <div class="btn-row"><button class="btn primary" onClick={() => save('site', site)}>Speichern</button></div>

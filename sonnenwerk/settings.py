@@ -46,7 +46,11 @@ def simulated_devices(host: str, base_port: int = 1502) -> list[dict[str, Any]]:
 def defaults(config: Config) -> dict[str, Any]:
     return {
         # co2: g CO2 per kWh grid electricity avoided by own generation (UBA, German mix 2023)
-        "site": {"name": "der Anlage", "pv_kwp": 10.0, "co2_g_per_kwh": 380},
+        # example plant
+        "site": {"name": "der Anlage", "pv_kwp": 10.0, "battery_kwh": 10.0, "commissioned": "", "co2_g_per_kwh": 380},
+        # named roof areas, each a list of PV inputs ("<device>:A" / "<device>:B"); empty =
+        # one area per input until the owner groups them (the app suggests the orientation)
+        "roofs": [],
         "devices": simulated_devices(config.simulator_host, config.simulator_port) if config.simulation else real_devices(),
         # grid import/export: first device with grid values, in this order: inverters with
         # grid_meter (relayed SHM values), sma_energy_meter (Speedwire), storage inverter

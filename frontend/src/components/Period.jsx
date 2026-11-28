@@ -52,7 +52,10 @@ export function PeriodNav({ p, periods = PERIODS, extra }) {
           <div class="date-nav">
             <button class="btn icon" onClick={() => p.step(-1)} disabled={p.atStart} aria-label="früher" title="früher">‹</button>
             {p.period === 'day' ? (
-              <input type="date" value={p.day} min={p.first || undefined} max={today} aria-label="Tag" onChange={(e) => e.currentTarget.value && p.setDay(e.currentTarget.value)} />
+              <label class="date-pick">
+                <span aria-hidden="true">{new Date(p.day + 'T12:00:00').toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' })}</span>
+                <input type="date" value={p.day} min={p.first || undefined} max={today} aria-label="Tag" onClick={(e) => { try { e.currentTarget.showPicker() } catch { /* older browsers */ } }} onChange={(e) => e.currentTarget.value && p.setDay(e.currentTarget.value)} />
+              </label>
             ) : p.period === 'month' ? (
               <input type="month" value={p.month} min={p.first ? p.first.slice(0, 7) : undefined} max={today.slice(0, 7)} aria-label="Monat" onChange={(e) => e.currentTarget.value && p.setMonth(e.currentTarget.value)} />
             ) : (

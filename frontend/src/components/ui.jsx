@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'preact/hooks'
 import { pct } from '../format'
 
-export function Card({ title, actions, children, class: cls = '', subtitle }) {
+const CHEVRON = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+
+/** A card; with href the title links to the detail page (title followed by a chevron). */
+export function Card({ title, actions, children, class: cls = '', subtitle, href }) {
   return (
     <section class={`card ${cls}`}>
       {(title || actions) && (
         <div class="card-head">
           <div>
-            {title && <h2>{title}</h2>}
+            {title && <h2>{href ? <a href={href}>{title}{CHEVRON}</a> : title}</h2>}
             {subtitle && <div class="card-sub">{subtitle}</div>}
           </div>
           {actions && <div class="card-actions">{actions}</div>}
@@ -18,11 +21,48 @@ export function Card({ title, actions, children, class: cls = '', subtitle }) {
   )
 }
 
+/** "1,25 kW" -> ["1,25", "kW"]; a value without unit stays whole. */
+export function splitUnit(text) {
+  if (text == null) return ['–', '']
+  const s = String(text).replace(/\u00a0/g, ' ')
+  const i = s.lastIndexOf(' ')
+  if (i <= 0) return [s, '']
+  const unit = s.slice(i + 1)
+  return /^[\d.,–-]+$/.test(s.slice(0, i)) && unit.length <= 8 ? [s.slice(0, i), unit] : [s, '']
+}
+
+/** Number with a small unit after it. */
+export function Num({ text }) {
+  const [v, u] = splitUnit(text)
+  return <>{v}{u && <span class="unit">{u}</span>}</>
+}
+
+/** Key figure: big number, small unit, label below. */
+export function Kpi({ value, label, size = '', align = '', color }) {
+  return (
+    <div class={`kpi ${size} ${align}`}>
+      <div class="kpi-value"><Num text={value} /></div>
+      {label && <div class="kpi-label">{color && <i class="swatch" style={{ background: color }} />}{label}</div>}
+    </div>
+  )
+}
+
+/** Label above a value on a quiet surface. */
+export function Tile({ label, value, sub, color }) {
+  return (
+    <div class="tile">
+      <div class="tile-label">{color && <i class="swatch" style={{ background: color }} />}{label}</div>
+      <div class="tile-value"><Num text={value} /></div>
+      {sub && <div class="tile-sub">{sub}</div>}
+    </div>
+  )
+}
+
 export function Stat({ label, value, sub, color, big }) {
   return (
     <div class={`stat ${big ? 'big' : ''}`}>
       <div class="stat-label">{color && <i class="swatch" style={{ background: color }} />}{label}</div>
-      <div class="stat-value">{value}</div>
+      <div class="stat-value">{typeof value === "string" ? <Num text={value} /> : value}</div>
       {sub && <div class="stat-sub">{sub}</div>}
     </div>
   )
@@ -102,7 +142,7 @@ export function Notice({ kind = 'info', children }) {
 
 // number field that takes "32,5" and "32.5" alike (type=number drops the comma in some
 // browsers); onValue gets a number, empty or invalid input is not passed on
-export function DecimalInput({ value, onValue, onCommit, min, max, ...rest }) {
+export function DecimalInput({ value, onValue, onCommit, min, max, optional, ...rest }) {
   const show = (v) => (v === null || v === undefined || v === '' ? '' : String(v).replace('.', ','))
   const [text, setText] = useState(show(value))
   useEffect(() => { setText(show(value)) }, [value])
@@ -110,7 +150,7 @@ export function DecimalInput({ value, onValue, onCommit, min, max, ...rest }) {
     const v = Number(String(t).trim().replace(/\s/g, '').replace(',', '.'))
     return t.trim() === '' || Number.isNaN(v) ? null : v
   }
-  const bad = (v) => v === null || (min !== undefined && v < min) || (max !== undefined && v > max)
+  const bad = (v) => (v === null ? !optional : (min !== undefined && v < min) || (max !== undefined && v > max))
   return (
     <input type="text" inputmode="decimal" autocomplete="off" {...rest} value={text}
       aria-invalid={bad(parse(text)) ? 'true' : undefined}

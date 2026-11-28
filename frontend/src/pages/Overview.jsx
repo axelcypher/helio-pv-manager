@@ -1,129 +1,287 @@
 import { useMemo } from 'preact/hooks'
 import { useApi } from '../api'
 import { EnergyFlow } from '../components/EnergyFlow'
-import { Chart, COLORS } from '../components/Chart'
+import { Chart, COLORS, themeVars } from '../components/Chart'
 import { dayOption } from '../components/options'
-import { Card, Stat, Ring, SplitBar } from '../components/ui'
-import { power, kwh, energy, num, ago, eur } from '../format'
+import { Card, Kpi, Tile, Num, SplitBar } from '../components/ui'
+import { power, kwh, energy, num, ago, eur, pct } from '../format'
 
 const MODE_SHORT = { off: 'Aus', pv: 'Nur Sonne', minpv: 'Sonne + Netz', now: 'Schnell' }
 const PRICE_KIND = { exchange: 'Börsenpreis + Aufschläge', fixed: 'eigener Tarif', fallback: 'Ersatzpreis, noch kein Börsenpreis' }
 
-export function Overview({ live }) {
+export function Overview({ live, site }) {
   const [day] = useApi('/api/history/day', [], 60000)
+  const [month] = useApi('/api/history/month', [], 300000)
+  const [year] = useApi('/api/history/year', [], 900000)
+  const [total] = useApi('/api/history/total', [], 900000)
+  const [roofs] = useApi('/api/roofs', [], 15000)
   const option = useMemo(() => (day ? dayOption(day, { compact: true }) : null), [day])
   const t = live?.today || {}
   const directPv = Math.max(0, (t.pv_wh || 0) - (t.export_wh || 0) - (t.bat_charge_wh || 0))
-  const fromBattery = t.bat_discharge_wh || 0
-  const wb = live?.wallbox
-  const ctl = live?.control
+  const kwp = site?.pv_kwp || 0
+  const co2 = site?.co2_g_per_kwh ?? 380
+  const totalPv = total?.totals?.pv_wh
+  const devices = live?.devices || []
   return (
-    <div class="grid overview">
-      <Card title="Energiefluss" class="flow-card" subtitle={live ? `Stand ${new Date(live.ts * 1000).toLocaleTimeString('de-DE')}` : 'Warte auf Daten …'}>
-        <EnergyFlow live={live} />
-      </Card>
-
-      <div class="stats-col">
-        <div class="stat-grid">
-          <Stat big label="Erzeugung" color={COLORS.pv} value={power(live?.pv_w)} sub={`heute ${kwh(t.pv_wh)}`} />
-          <Stat big label="Verbrauch" color="var(--load)" value={power(live?.load_w)} sub={live?.load_estimated ? 'geschätzt, Batterie- oder Netzwerte fehlen' : `heute ${kwh(t.load_wh)}`} />
-          <Stat big label={live?.export_w > live?.import_w ? 'Einspeisung' : 'Netzbezug'} color={live?.export_w > live?.import_w ? COLORS.export : COLORS.import}
-            value={live?.grid_known === false ? 'nicht verfügbar' : power(Math.max(live?.import_w || 0, live?.export_w || 0))} sub={`heute bezogen ${kwh(t.import_wh)}, eingespeist ${kwh(t.export_wh)}`} />
-          <Stat big label="Batterie" color={COLORS.charge} value={live?.battery_known === false ? 'nicht verfügbar' : live?.soc != null ? `${num(live.soc)} %` : '–'}
-            sub={live?.battery_known === false ? 'Speicher nicht erreichbar' : live?.bat_charge_w > 15 ? `lädt mit ${power(live.bat_charge_w)}` : live?.bat_discharge_w > 15 ? `entlädt mit ${power(live.bat_discharge_w)}` : 'in Ruhe'} />
+    <div class="dash">
+      <Card title="Energiefluss" class="c-6" href="#/verlauf" subtitle={live ? `Stand ${new Date(live.ts * 1000).toLocaleTimeString('de-DE')}` : 'Warte auf Daten …'}>
+        <div class="flow-wrap">
+          <EnergyFlow live={live} />
+          <div class="flow-quotas">
+            <Tile label="Autarkie heute" value={pct(t.autarky_rate)} sub="Verbrauch aus eigener Erzeugung" />
+            <Tile label="Eigenverbrauch heute" value={pct(t.self_consumption_rate)} sub="Erzeugung selbst genutzt" />
+            <Tile label="Erzeugung heute" value={kwh(t.pv_wh)} color={COLORS.pv} />
+            <Tile label="Verbrauch heute" value={kwh(t.load_wh)} color="var(--load)" sub={t.ev_wh ? `davon Auto ${kwh(t.ev_wh)}` : undefined} />
+          </div>
         </div>
-        <Card title="Heute" class="today-card">
-          <div class="rings">
-            <Ring value={t.autarky_rate} label="Autarkie" color={COLORS.export} />
-            <Ring value={t.self_consumption_rate} label="Eigenverbrauch" color={COLORS.pv} />
-          </div>
-          <div class="split-title">Erzeugung {kwh(t.pv_wh)}</div>
-          <SplitBar format={(v) => kwh(v)} parts={[
-            { label: 'direkt genutzt', value: directPv, color: COLORS.pv },
-            { label: 'in Batterie', value: t.bat_charge_wh, color: COLORS.charge },
-            { label: 'eingespeist', value: t.export_wh, color: COLORS.export },
-          ]} />
-          <div class="split-title">Verbrauch {kwh(t.load_wh)}</div>
-          <SplitBar format={(v) => kwh(v)} parts={[
-            { label: 'aus PV', value: directPv, color: COLORS.pv },
-            { label: 'aus Batterie', value: fromBattery, color: COLORS.discharge },
-            { label: 'aus Netz', value: t.import_wh, color: COLORS.import },
-          ]} />
-          {live?.price_ct != null && <div class="muted small">Strompreis jetzt: {num(live.price_ct, 1)} ct/kWh ({PRICE_KIND[live.price_kind] || 'geschätzt'})</div>}
-        </Card>
-      </div>
-
-      <Card title="Tagesverlauf" class="span-2" actions={<a class="btn ghost small" href="#/verlauf">Mehr</a>}>
-        {option ? <Chart option={option} height={300} /> : <div class="skeleton" style={{ height: 300 }} />}
       </Card>
 
-      <Card title="Wallbox" actions={<a class="btn ghost small" href="#/laden">Steuern</a>}>
-        {wb ? (
-          <div class="wallbox-mini">
-            <div class={`state-pill ${wb.charging ? 'charging' : wb.plugged ? 'plugged' : ''}`}>{wb.state_text}</div>
-            <div class="stat-grid two">
-              <Stat label="Leistung" value={power(wb.power_w)} />
-              <Stat label="Sitzung" value={kwh(wb.session_wh)} />
-              <Stat label="Modus" value={MODE_SHORT[ctl?.mode] || ctl?.mode_text || '–'} />
-              <Stat label="Vorgabe" value={ctl?.target_a != null ? `${num(ctl.target_a)} A` : '–'} />
-            </div>
-            {ctl?.reason && <div class="muted small">{ctl.reason}</div>}
+      <BatteryCard live={live} site={site} />
+
+      <Card title="Anlage" class="c-3" href="#/einstellungen">
+        <div class="tiles">
+          <Tile label="PV-Nennleistung" value={kwp ? `${num(kwp, 2)} kWp` : '–'} />
+          <Tile label="Batteriekapazität" value={site?.battery_kwh ? `${num(site.battery_kwh, 1)} kWh` : '–'} />
+          <Tile label="Inbetriebnahme" value={site?.commissioned ? new Date(site.commissioned + 'T12:00:00').toLocaleDateString('de-DE') : '–'} />
+          <Tile label="Geräte erreichbar" value={`${devices.filter((d) => d.online).length} von ${devices.length}`} />
+        </div>
+      </Card>
+
+      <Card title="Erzeugung" class="c-6" href="#/verlauf">
+        <div class="gen-grid">
+          <Gauge watts={live?.pv_w} kwp={kwp} />
+          <div class="minis">
+            <Mini label="Heute" total={energy(t.pv_wh)} data={(day?.points || []).map((p) => p.pv_w || 0)} kind="area" />
+            <Mini label="Aktueller Monat" total={energy(month?.totals?.pv_wh)} data={(month?.buckets || []).map((b) => b.pv_wh || 0)} />
+            <Mini label="Aktuelles Jahr" total={energy(year?.totals?.pv_wh)} data={(year?.buckets || []).map((b) => b.pv_wh || 0)} />
           </div>
-        ) : (
-          <div class="muted">Wallbox nicht verbunden.</div>
+        </div>
+      </Card>
+
+      <RoofsCard data={roofs} />
+
+      <Card title="Status" class="c-3" href="#/ereignisse">
+        <ul class="status-list">
+          {devices.map((d) => (
+            <li>
+              <StatusIcon state={!d.online ? 'err' : d.values?.status && d.values.status !== 'Ok' ? 'warn' : 'ok'} />
+              <span class="grow" title={d.online ? d.name : `${d.name}: nicht erreichbar, zuletzt ${ago(d.last_ok)}`}>{d.name}</span>
+              <span class="value">{d.online ? deviceValue(d) : 'offline'}</span>
+            </li>
+          ))}
+          {!devices.length && <li class="muted">Keine Geräte eingerichtet.</li>}
+        </ul>
+        {devices.some((d) => (d.kind === 'sma_inverter' || d.kind === 'sma_hybrid') && d.online) && (
+          <details class="expert" style={{ marginTop: 'var(--s3)' }}>
+            <summary class="small">Messwerte der Wechselrichter</summary>
+            {devices.filter((d) => (d.kind === 'sma_inverter' || d.kind === 'sma_hybrid') && d.online).map((d) => <InverterDetails name={d.name} v={d.values} />)}
+          </details>
         )}
       </Card>
 
-      <Card title="Geräte">
-        <ul class="device-list">
-          {(live?.devices || []).map((d) => (
-            <li>
-              <span class={`dot ${d.online ? 'ok' : 'off'}`} />
-              <div>
-                <div>{d.name}</div>
-                <div class="muted small">
-                  {d.online ? (d.values?.status ? `Zustand ${d.values.status}` : d.values?.state_text || 'erreichbar') : `nicht erreichbar, zuletzt ${ago(d.last_ok)}`}
-                </div>
-              </div>
-              <div class="device-value">
-                {d.kind === 'sma_inverter' && d.online && power(d.values.power_w)}
-                {d.kind === 'sma_storage' && d.online && `${num(d.values.soc)} %`}
-                {d.kind === 'sma_hybrid' && d.online && `${power(d.values.power_w)} · ${num(d.values.soc)} %`}
-                {d.kind === 'abb_terra_ac' && d.online && power(d.values.power_w)}
-                {d.kind === 'sma_energy_meter' && d.online && power(d.values.grid_import_w - d.values.grid_export_w)}
-              </div>
-              {(d.kind === 'sma_inverter' || d.kind === 'sma_hybrid') && d.online && <InverterDetails v={d.values} />}
-            </li>
-          ))}
-          {!live?.devices?.length && <li class="muted">Keine Geräte eingerichtet.</li>}
-        </ul>
+      <Card title="Tagesverlauf" class="c-8" href="#/verlauf">
+        <div class="chart-fill">{option ? <Chart option={option} height="100%" /> : <div class="skeleton" style={{ flex: 1 }} />}</div>
       </Card>
 
-      <Card title="Heute in Euro" actions={<a class="btn ghost small" href="#/finanzen">Details</a>}>
-        {day?.finance ? (
-          <div class="stat-grid two">
-            <Stat label="Ersparnis" value={eur(day.finance.savings_eur)} sub="durch Eigenverbrauch" />
-            <Stat label="Einspeisung" value={eur(day.finance.feedin_revenue_eur)} sub={`${num(day.finance.feedin_ct, 2)} ct/kWh`} />
-            <Stat label="Netzbezug" value={eur(day.finance.import_cost_eur)} sub={day.finance.avg_import_ct ? `Ø ${num(day.finance.avg_import_ct, 1)} ct/kWh` : ''} />
-            <Stat label="Auto" value={eur(day.finance.ev_cost_eur)} sub="Kosten inkl. entgangener Vergütung" />
+      <div class="col c-4">
+        <WallboxCard live={live} />
+        <Card title="Nutzen" href="#/finanzen">
+          <div class="kpi-row">
+            <Kpi value={eur(day?.finance?.benefit_eur)} label="gespart und vergütet heute" />
+            <Kpi value={eur(total?.finance?.benefit_eur)} label="gesamt" size="sm" align="right" />
           </div>
-        ) : <div class="skeleton" style={{ height: 120 }} />}
+          <div class="kpi-row" style={{ marginTop: 'var(--s4)' }}>
+            <Kpi value={t.pv_wh != null ? `${num((t.pv_wh / 1000) * co2 / 1000, 1)} kg` : '–'} label="CO₂ vermieden heute" />
+            <Kpi value={totalPv != null ? `${num((totalPv / 1000) * co2 / 1e6, 2)} t` : '–'} label="gesamt" size="sm" align="right" />
+          </div>
+          <div class="faint small" style={{ marginTop: 'var(--s3)' }}>Ersparnis durch Eigenverbrauch plus Einspeisevergütung{day?.finance?.estimated ? ' (geschätzt)' : ''}; {num(co2)} g CO₂ je kWh Netzstrom</div>
+        </Card>
+      </div>
+
+      <Card title="Heute" class="c-12">
+        <div class="dash" style={{ '--gap': 'var(--s6)' }}>
+          <div class="c-6">
+            <div class="split-title">Erzeugung {kwh(t.pv_wh)}</div>
+            <SplitBar format={(v) => kwh(v)} parts={[
+              { label: 'direkt genutzt', value: directPv, color: COLORS.pv },
+              { label: 'in Batterie', value: t.bat_charge_wh, color: COLORS.charge },
+              { label: 'eingespeist', value: t.export_wh, color: COLORS.export },
+            ]} />
+          </div>
+          <div class="c-6">
+            <div class="split-title">Verbrauch {kwh(t.load_wh)}</div>
+            <SplitBar format={(v) => kwh(v)} parts={[
+              { label: 'aus PV', value: directPv, color: COLORS.pv },
+              { label: 'aus Batterie', value: t.bat_discharge_wh, color: COLORS.discharge },
+              { label: 'aus Netz', value: t.import_wh, color: COLORS.import },
+            ]} />
+          </div>
+        </div>
+        {live?.price_ct != null && <div class="faint small" style={{ marginTop: 'var(--s4)' }}>Strompreis jetzt: {num(live.price_ct, 1)} ct/kWh ({PRICE_KIND[live.price_kind] || 'geschätzt'})</div>}
       </Card>
     </div>
   )
 }
 
-function InverterDetails({ v }) {
-  const row = (label, value) => value == null ? null : <tr><td class="muted">{label}</td><td>{value}</td></tr>
+function deviceValue(d) {
+  const v = d.values || {}
+  if (d.kind === 'sma_inverter') return power(v.power_w)
+  if (d.kind === 'sma_storage') return `${num(v.soc)} %`
+  if (d.kind === 'sma_hybrid') return `${power(v.power_w)} · ${num(v.soc)} %`
+  if (d.kind === 'abb_terra_ac') return v.state_text || power(v.power_w)
+  if (d.kind === 'sma_energy_meter') return power((v.grid_import_w || 0) - (v.grid_export_w || 0))
+  return 'erreichbar'
+}
+
+function StatusIcon({ state }) {
+  const p = { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }
+  if (state === 'ok') return <svg {...p} class="st-ok"><circle cx="12" cy="12" r="9" /><path d="M8 12.5l2.8 2.8L16 10" /></svg>
+  if (state === 'warn') return <svg {...p} class="st-warn"><path d="M12 4l9 16H3z" /><path d="M12 10v4M12 17v.5" /></svg>
+  return <svg {...p} class="st-err"><circle cx="12" cy="12" r="9" /><path d="M9 9l6 6M15 9l-6 6" /></svg>
+}
+
+/** Half-circle gauge: current PV power against the plant's nominal power. */
+function Gauge({ watts, kwp }) {
+  const max = Math.max(1000, (kwp || 0) * 1000)
+  const v = Math.max(0, Math.min(1, (watts || 0) / max))
+  const r = 92, len = Math.PI * r
+  const [n, u] = splitPower(watts)
   return (
-    <details class="device-details">
-      <summary>Details</summary>
+    <svg viewBox="0 0 240 150" class="gauge" role="img" aria-label={`Erzeugung jetzt ${power(watts)} von ${power(max)}`}>
+      <path d={`M${120 - r},128 A${r},${r} 0 0 1 ${120 + r},128`} class="gauge-track" stroke-width="20" />
+      <path d={`M${120 - r},128 A${r},${r} 0 0 1 ${120 + r},128`} class="gauge-value" stroke-width="20" style={{ strokeDasharray: `${v * len} ${len}` }} />
+      <text x="120" y="112" class="gauge-num">{n}<tspan class="gauge-unit" dx="4">{u}</tspan></text>
+      <text x="120" y="146" class="gauge-caption">jetzt</text>
+      <text x={120 - r} y="146" class="gauge-scale" text-anchor="middle">0</text>
+      <text x={120 + r} y="146" class="gauge-scale" text-anchor="middle">{num(max / 1000, 1)} kW</text>
+    </svg>
+  )
+}
+
+function splitPower(w) {
+  const s = power(w)
+  const i = s.lastIndexOf(' ')
+  return i > 0 ? [s.slice(0, i), s.slice(i + 1)] : [s, '']
+}
+
+/** Tiny chart without axes: area for a day, bars for month and year. */
+function Mini({ label, total, data, kind = 'bar' }) {
+  const option = useMemo(() => {
+    const t = themeVars()
+    const max = Math.max(1, ...data)
+    const today = data.length - 1
+    return {
+      animation: false,
+      grid: { left: 0, right: 0, top: 4, bottom: 0 },
+      xAxis: { type: 'category', show: false, data: data.map((_, i) => i), boundaryGap: kind === 'bar' },
+      yAxis: { type: 'value', show: false, max },
+      series: [kind === 'area'
+        ? { type: 'line', data, showSymbol: false, smooth: 0.3, lineStyle: { width: 1.5, color: t.brand }, areaStyle: { color: t.brand, opacity: 0.25 } }
+        : { type: 'bar', data: data.map((v, i) => ({ value: v, itemStyle: { color: i === today ? t.brand : t.surface3, borderRadius: [2, 2, 0, 0] } })), barCategoryGap: '25%' }],
+    }
+  }, [JSON.stringify(data), kind])
+  return (
+    <div class="mini">
+      <div>
+        {data.length ? <Chart option={option} height={46} /> : <div class="skeleton" style={{ height: 46 }} />}
+        <div class="mini-label">{label}</div>
+      </div>
+      <div class="mini-total"><Num text={total} /></div>
+    </div>
+  )
+}
+
+function BatteryCard({ live, site }) {
+  const soc = live?.soc
+  const known = live ? live.battery_known !== false : true
+  const h = 70 * Math.max(0, Math.min(100, soc || 0)) / 100
+  const state = live?.bat_charge_w > 15 ? 'lädt' : live?.bat_discharge_w > 15 ? 'entlädt' : 'in Ruhe'
+  const flowW = live?.bat_charge_w > 15 ? live.bat_charge_w : live?.bat_discharge_w > 15 ? live.bat_discharge_w : 0
+  const stored = soc != null && site?.battery_kwh ? (soc / 100) * site.battery_kwh * 1000 : null
+  return (
+    <Card title="Batterie" class="c-3" href="#/verlauf">
+      {!known ? <div class="muted">Speicher nicht erreichbar.</div> : (
+        <div class="battery-card">
+          <svg viewBox="0 0 46 86" class="battery-glyph" preserveAspectRatio="xMidYMid meet" role="img" aria-label={`Ladezustand ${num(soc)} %`}>
+            <rect x="15" y="1" width="16" height="6" rx="2" class="battery-shell" />
+            <rect x="2" y="7" width="42" height="77" rx="7" class="battery-shell" />
+            <rect x="7" y={80 - h} width="32" height={h} rx="4" class={`battery-fill ${soc != null && soc < 15 ? 'empty' : soc != null && soc < 35 ? 'low' : ''}`} />
+          </svg>
+          <div class="battery-side">
+            <Kpi value={soc != null ? `${num(soc)} %` : '–'} label="Ladezustand" align="right" />
+            <Kpi value={power(flowW)} label={state === 'in Ruhe' ? 'in Ruhe' : state === 'lädt' ? 'Ladeleistung' : 'Entladeleistung'} size="sm" align="right" />
+            {stored != null && <Kpi value={kwh(stored)} label="gespeichert" size="sm" align="right" />}
+          </div>
+        </div>
+      )}
+    </Card>
+  )
+}
+
+function RoofsCard({ data }) {
+  const areas = data?.areas || []
+  const sum = Math.max(1, areas.reduce((x, a) => x + (a.power_w || 0), 0))
+  const named = (a, dir) => dir && a.name.toLowerCase().includes(dir.toLowerCase())
+  return (
+    <Card title="Dachflächen" class="c-3" href="#/einstellungen?s=daecher" subtitle={data && !data.configured ? 'je Wechselrichter-Eingang, noch nicht zugeordnet' : undefined}>
+      {!data ? <div class="skeleton" style={{ height: 160 }} /> : !areas.length ? <div class="muted">Keine Eingänge erkannt.</div> : (
+        <ul class="roofs">
+          {areas.map((a) => (
+            <li>
+              <div class="roof-head">
+                <span class="roof-name" title={a.name}>{a.name}</span>
+                <span class="roof-power"><Num text={a.power_w == null ? '–' : power(a.power_w)} /></span>
+              </div>
+              <div class="roof-bar" aria-hidden="true"><span style={{ width: `${((a.power_w || 0) / sum) * 100}%` }} title="Anteil an der aktuellen Erzeugung" /></div>
+              <div class="roof-meta">
+                <span>heute {kwh(a.today_wh)}</span>
+                {a.kwp > 0 && <span>{num((a.today_wh || 0) / 1000 / a.kwp, 2)} kWh/kWp</span>}
+                {(a.orientation || a.suggestion) && !named(a, a.orientation || a.suggestion) && <span class="chip">{a.orientation || `vermutlich ${a.suggestion}`}</span>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  )
+}
+
+function WallboxCard({ live }) {
+  const wb = live?.wallbox
+  const ctl = live?.control
+  return (
+    <Card title="Wallbox" href="#/laden">
+      {wb ? (
+        <>
+          <div class={`state-pill ${wb.charging ? 'charging' : wb.plugged ? 'plugged' : ''}`}>{wb.state_text}</div>
+          <div class="tiles two">
+            <Tile label="Leistung" value={power(wb.power_w)} />
+            <Tile label="Diese Ladung" value={kwh(wb.session_wh)} />
+            <div style={{ gridColumn: '1 / -1' }}><Tile label="Lademodus" value={MODE_SHORT[ctl?.mode] || ctl?.mode_text || '–'} /></div>
+          </div>
+          {wb.plugged && ctl?.reason && <div class="faint small" style={{ marginTop: 'var(--s3)' }}>{ctl.reason}</div>}
+        </>
+      ) : (
+        <div class="muted">Wallbox nicht verbunden.</div>
+      )}
+    </Card>
+  )
+}
+
+function InverterDetails({ name, v }) {
+  const row = (label, value) => value == null ? null : <tr><td class="muted">{label}</td><td>{value}</td></tr>
+  const input = (l) => v[`dc_voltage_${l}_v`] != null
+    ? `${power(v[`dc_power_${l}_w`])} · ${num(v[`dc_voltage_${l}_v`])} V${v[`dc_current_${l}_a`] != null ? ` · ${num(v[`dc_current_${l}_a`], 2)} A` : ''}`
+    : null
+  return (
+    <div class="table-wrap" style={{ marginTop: 'var(--s3)' }}>
+      <div class="small" style={{ fontWeight: 600 }}>{name}</div>
       <table>
         <tbody>
           {row('Gesamtertrag', energy(v.total_wh))}
           {row('Ertrag heute', kwh(v.day_wh))}
-          {row('String A', v.dc_voltage_a_v != null ? `${power(v.dc_power_a_w)} bei ${num(v.dc_voltage_a_v)} V` : null)}
-          {row('String B', v.dc_voltage_b_v != null ? `${power(v.dc_power_b_w)} bei ${num(v.dc_voltage_b_v)} V` : null)}
+          {row('Eingang A', input('a'))}
+          {row('Eingang B', input('b'))}
           {row('Netzspannung', v.grid_voltage_v != null ? `${num(v.grid_voltage_v, 1)} V` : null)}
           {row('Frequenz', v.frequency_hz != null ? `${num(v.frequency_hz, 2)} Hz` : null)}
           {row('Temperatur', v.temperature_c != null ? `${num(v.temperature_c, 1)} °C` : null)}
@@ -134,6 +292,7 @@ function InverterDetails({ v }) {
           {row('AC-Leistung (mit Batterie)', v.ac_power_w != null ? power(v.ac_power_w) : null)}
         </tbody>
       </table>
-    </details>
+    </div>
   )
 }
+

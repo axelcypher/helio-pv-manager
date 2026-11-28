@@ -1,5 +1,6 @@
 import { render } from 'preact'
 import { useEffect, useState } from 'preact/hooks'
+import '@fontsource-variable/jost'
 import './style.css'
 import { api, useLive } from './api'
 import { Overview } from './pages/Overview'
@@ -8,7 +9,8 @@ import { Charging } from './pages/Charging'
 import { Finance } from './pages/Finance'
 import { Events } from './pages/Events'
 import { SettingsPage } from './pages/Settings'
-import { applyTheme, useThemeVersion } from './theme'
+import { applyTheme, useThemeVersion, ThemeToggle } from './theme'
+import { time } from './format'
 
 applyTheme()
 
@@ -50,60 +52,71 @@ function App() {
   const themeVersion = useThemeVersion()
   const [live, connected] = useLive()
   const [me, setMe] = useState(null)
+  const [site, setSite] = useState(null)
   useEffect(() => { api('/api/me').then(setMe).catch(() => {}) }, [])
+  useEffect(() => { api('/api/settings').then((s) => setSite(s.settings?.site || null)).catch(() => {}) }, [])
   const page = ROUTES.find((r) => r.path === route.path) || ROUTES[0]
-  const props = { live, params: route.params }
+  const siteName = site?.name || 'der Anlage'
+  const props = { live, params: route.params, site }
+  const title = page.path === 'uebersicht' ? `Übersicht ${siteName}` : page.label
+  useEffect(() => { document.title = `${page.label} · Sonnenwerk` }, [page.path])
   return (
-    <div class="layout">
-      <aside class="sidebar">
-        <div class="brand">
-          <img src="/icon.svg" alt="" width="34" height="34" />
-          <div>
-            <div class="brand-name">Sonnenwerk</div>
-            <div class="brand-sub">der Anlage</div>
-          </div>
+    <>
+      <header class="app-header">
+        <a class="app-brand" href="#/uebersicht" aria-label="Sonnenwerk, Übersicht">
+          <img src="/icon.svg" alt="" width="30" height="30" />
+          <span>Sonnenwerk</span>
+        </a>
+        <div class="app-site">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0119 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></svg>
+          <b>{siteName}</b>
         </div>
-        <nav>
+        {live?.simulation && <span class="sim-badge">Simulation</span>}
+        <div class="header-spacer" />
+        <span class="header-live" title={connected ? 'Live verbunden' : 'Keine Verbindung'}>
+          <span class={`dot ${connected ? 'ok' : 'off'}`} />
+          <span>{connected ? 'Live' : 'Verbinde …'}</span>
+        </span>
+        {me?.user && <span class="header-user">{me.user.name} · <a href="/auth/logout">Abmelden</a></span>}
+        <ThemeToggle />
+      </header>
+      {live?.simulation && (
+        <div class="banner">Die Werte stammen aus dem Simulator. Echte Geräte werden in den Einstellungen eingetragen.</div>
+      )}
+      <div class="shell">
+        <nav class="rail" aria-label="Hauptnavigation">
           {ROUTES.map((r) => (
-            <a href={`#/${r.path}`} class={r.path === page.path ? 'active' : ''} aria-label={r.label} title={r.label} aria-current={r.path === page.path ? 'page' : undefined}>
+            <a href={`#/${r.path}`} class={r.path === page.path ? 'active' : ''} aria-current={r.path === page.path ? 'page' : undefined}>
               <NavIcon d={r.icon} /> <span>{r.label}</span>
             </a>
           ))}
         </nav>
-        <div class="sidebar-foot">
-          <span class={`dot ${connected ? 'ok' : 'off'}`} /> {connected ? 'Live verbunden' : 'Verbinde …'}
-          {live?.simulation && <div class="sim-badge">Simulation</div>}
-          {me?.user && <div class="muted small">{me.user.name} · <a href="/auth/logout">Abmelden</a></div>}
-        </div>
-      </aside>
-      <main>
-        <header class="topbar">
-          <img src="/icon.svg" alt="" width="28" height="28" />
-          <h1>{page.label}</h1>
-          <span class={`dot ${connected ? 'ok' : 'off'}`} title={connected ? 'Live verbunden' : 'Keine Verbindung'} />
-          {live?.simulation && <span class="sim-badge">Simulation</span>}
-        </header>
-        {live?.simulation && (
-          <div class="banner">Die Werte stammen aus dem Simulator. Echte Geräte werden in den Einstellungen eingetragen.</div>
-        )}
-        <div class="content" key={themeVersion}>
-          {page.path === 'uebersicht' && <Overview {...props} />}
-          {page.path === 'verlauf' && <History {...props} />}
-          {page.path === 'laden' && <Charging {...props} />}
-          {page.path === 'finanzen' && <Finance {...props} />}
-          {page.path === 'ereignisse' && <Events {...props} />}
-          {page.path === 'einstellungen' && <SettingsPage {...props} />}
-        </div>
-      </main>
-      <nav class="bottombar">
+        <main>
+          <div class="content" key={themeVersion}>
+            <div class="page-head">
+              <h1>{title}</h1>
+              <div class="page-meta">
+                {live?.ts && <span class="live-pill"><span class={`dot ${connected ? 'ok' : 'off'}`} />{connected ? 'Live' : 'Getrennt'} · {time(live.ts)} Uhr</span>}
+              </div>
+            </div>
+            {page.path === 'uebersicht' && <Overview {...props} />}
+            {page.path === 'verlauf' && <History {...props} />}
+            {page.path === 'laden' && <Charging {...props} />}
+            {page.path === 'finanzen' && <Finance {...props} />}
+            {page.path === 'ereignisse' && <Events {...props} />}
+            {page.path === 'einstellungen' && <SettingsPage {...props} />}
+          </div>
+        </main>
+      </div>
+      <nav class="bottombar" aria-label="Hauptnavigation">
         {ROUTES.map((r) => (
           <a href={`#/${r.path}`} class={r.path === page.path ? 'active' : ''} aria-label={r.label} aria-current={r.path === page.path ? 'page' : undefined}>
             <NavIcon d={r.icon} size={22} />
-            <span>{r.label === 'Einstellungen' ? 'Mehr' : r.label === 'Ereignisse' ? 'Meldungen' : r.label}</span>
+            <span>{r.label}</span>
           </a>
         ))}
       </nav>
-    </div>
+    </>
   )
 }
 

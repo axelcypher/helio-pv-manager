@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Any
 
 from .devices import DRIVERS
@@ -107,9 +108,46 @@ def check_devices(devices: Any) -> None:
                 raise Invalid(f"{dev['id']}: {key} Text")
 
 
-def check_setting(key: str, value: Any, defaults: dict[str, Any]) -> None:
+_INPUT = re.compile(r"^[a-z0-9_-]{1,32}:[AB]$")
+
+
+def check_roofs(roofs: Any, device_ids: set[str] | None = None) -> None:
+    if not isinstance(roofs, list) or len(roofs) > 12:
+        raise Invalid("Liste von Dachflächen erwartet (höchstens 12)")
+    ids: set[str] = set()
+    used: set[str] = set()
+    for roof in roofs:
+        if not isinstance(roof, dict) or set(roof) - {"id", "name", "inputs", "kwp", "orientation"}:
+            raise Invalid("Jede Dachfläche braucht id, name und inputs")
+        if not isinstance(roof.get("id"), str) or not _ID.match(roof["id"]) or roof["id"] in ids:
+            raise Invalid("Jede Dachfläche braucht eine eindeutige ID (a-z, 0-9, _ -)")
+        ids.add(roof["id"])
+        name = roof.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 40:
+            raise Invalid(f"{roof['id']}: Name (1 bis 40 Zeichen)")
+        inputs = roof.get("inputs")
+        if not isinstance(inputs, list) or not inputs or len(inputs) > 12:
+            raise Invalid(f"{name}: mindestens ein Wechselrichter-Eingang")
+        for inp in inputs:
+            if not isinstance(inp, str) or not _INPUT.match(inp):
+                raise Invalid(f"{name}: Eingang im Format gerät:A oder gerät:B")
+            if device_ids is not None and inp.split(":")[0] not in device_ids:
+                raise Invalid(f"{name}: Gerät {inp.split(':')[0]} ist nicht eingerichtet")
+            if inp in used:
+                raise Invalid(f"{inp} ist mehreren Dachflächen zugeordnet")
+            used.add(inp)
+        if "kwp" in roof and roof["kwp"] is not None and (not _is_number(roof["kwp"]) or not 0 < roof["kwp"] <= 100):
+            raise Invalid(f"{name}: kWp 0 bis 100")
+        if "orientation" in roof and roof["orientation"] not in (None, "", "Ost", "Südost", "Süd", "Südwest", "West", "Nord"):
+            raise Invalid(f"{name}: unbekannte Ausrichtung")
+
+
+def check_setting(key: str, value: Any, defaults: dict[str, Any], device_ids: set[str] | None = None) -> None:
     if key == "devices":
         check_devices(value)
+        return
+    if key == "roofs":
+        check_roofs(value, device_ids)
         return
     check_shape(value, defaults[key], key)
     if key == "tariff":
@@ -122,6 +160,18 @@ def check_setting(key: str, value: Any, defaults: dict[str, Any]) -> None:
         _range(merged, "feedin_ct", 0, 100, "Einspeisevergütung (ct/kWh)")
         _range(merged, "monthly_base_eur", 0, 200, "Grundpreis (€/Monat)")
         _range(merged, "vat_percent", 0, 100, "MwSt")
+    if key == "site":
+        merged = {**defaults["site"], **value}
+        _range(merged, "pv_kwp", 0, 1000, "Anlagenleistung (kWp)")
+        _range(merged, "battery_kwh", 0, 1000, "Batteriekapazität (kWh)")
+        _range(merged, "co2_g_per_kwh", 0, 2000, "CO₂-Faktor")
+        if merged["commissioned"]:
+            try:
+                ok = isinstance(merged["commissioned"], str) and len(merged["commissioned"]) == 10 and date.fromisoformat(merged["commissioned"])
+            except ValueError:
+                ok = False
+            if not ok:
+                raise Invalid("Inbetriebnahme: Datum JJJJ-MM-TT")
     if key == "retention":
         merged = {**defaults["retention"], **value}
         _range(merged, "samples_days", 0, 36500, "Aufbewahrung Messwerte")

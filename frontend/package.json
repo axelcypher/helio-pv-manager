@@ -8,6 +8,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@fontsource-variable/jost": "5.2.6",
     "echarts": "5.6.0",
     "preact": "10.26.4"
   },

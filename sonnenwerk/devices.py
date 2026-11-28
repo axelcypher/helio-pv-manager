@@ -184,6 +184,8 @@ class SmaInverter(SmaDriver):
             "dc_power_b_w": max(0, dc_b or 0),
             "dc_voltage_a_v": _scale(await g(30771, "S32"), 0.01),
             "dc_voltage_b_v": _scale(await g(30959, "S32"), 0.01),
+            "dc_current_a_a": _scale(await g(30769, "S32"), 0.001),
+            "dc_current_b_a": _scale(await g(30957, "S32"), 0.001),
             "grid_voltage_v": _scale(await g(30783, "U32"), 0.01),
             "frequency_hz": _scale(await g(30803, "U32"), 0.01),
             "temperature_c": _scale(await g(30953, "S32"), 0.1),
@@ -243,6 +245,8 @@ class SmaHybrid(SmaStorage):
                 "dc_power_b_w": max(0, dc_b or 0),
                 "dc_voltage_a_v": _scale(await g(30771, "S32"), 0.01),
                 "dc_voltage_b_v": _scale(await g(30959, "S32"), 0.01),
+                "dc_current_a_a": _scale(await g(30769, "S32"), 0.001),
+                "dc_current_b_a": _scale(await g(30957, "S32"), 0.001),
                 "grid_voltage_v": _scale(await self._opt(31253, "U32"), 0.01),
                 "frequency_hz": _scale(await g(30803, "U32"), 0.01),
             }

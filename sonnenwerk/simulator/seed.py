@@ -11,9 +11,9 @@ import time
 from zoneinfo import ZoneInfo
 
 from ..db import Database
-from ..energy import refresh_day, split_ev, write_sample
+from ..energy import refresh_day, split_ev, write_inputs, write_sample
 from ..timeutil import BUCKET, local_day
-from .model import ARRAYS, Site
+from .model import ARRAYS, Site, input_share
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +78,12 @@ def seed(db: Database, days: int, zone: ZoneInfo, end: float | None = None, step
                 "source": "sim",
             }
             write_sample(db, row, {a: (round(acc[a], 2), round(acc[a] / n, 1)) for a in ARRAYS})
+            inputs = {}
+            for a in ARRAYS:
+                share = input_share(a, b + BUCKET / 2)
+                for letter, part in (("A", share), ("B", 1 - share)):
+                    inputs[f"{a}:{letter}"] = (round(acc[a] * part, 2), round(acc[a] * part / n, 1))
+            write_inputs(db, b, inputs, "sim")
             touched.add(local_day(b, zone))
             rows += 1
             # sessions

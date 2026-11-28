@@ -1,12 +1,13 @@
 import { power, num } from '../format'
+import { splitUnit } from './ui'
 
 // Animated energy flow: sun, house, battery, grid and car around a hub.
 const NODES = {
-  pv: { x: 78, y: 60, label: 'Sonne', color: 'var(--c-pv)' },
-  grid: { x: 322, y: 60, label: 'Netz', color: 'var(--c-grid)' },
-  bat: { x: 78, y: 246, label: 'Batterie', color: 'var(--c-bat)' },
-  ev: { x: 322, y: 246, label: 'Auto', color: 'var(--c-ev)' },
-  home: { x: 200, y: 153, label: 'Haus', color: 'var(--c-home)' },
+  pv: { x: 70, y: 46, label: 'Sonne', color: 'var(--c-pv)' },
+  grid: { x: 330, y: 46, label: 'Netz', color: 'var(--c-grid)' },
+  bat: { x: 70, y: 232, label: 'Batterie', color: 'var(--c-bat)' },
+  ev: { x: 330, y: 232, label: 'Auto', color: 'var(--c-ev)' },
+  home: { x: 200, y: 139, label: 'Haus', color: 'var(--c-home)' },
 }
 
 function Icon({ kind }) {
@@ -66,27 +67,38 @@ export function EnergyFlow({ live }) {
     if (key === 'pv') return power(pv)
     return power(house)
   }
+  const subText = (key) => {
+    if (key === 'bat') return values.bat
+    if (key === 'grid') return imp > exp ? 'Bezug' : exp > 15 ? 'Einspeisung' : 'kein Austausch'
+    if (key === 'ev') return ev > 15 ? 'lädt' : values.ev
+    if (key === 'home') return live?.load_estimated ? 'geschätzt' : 'ohne Auto'
+    return pv > 15 ? 'erzeugt' : 'keine Sonne'
+  }
   return (
-    <svg viewBox="0 0 400 334" class="energy-flow" role="img" aria-label="Energiefluss">
-      {/* pv -> home, pv -> grid (export), pv -> battery, battery -> home, grid -> home, home -> ev */}
+    <svg viewBox="0 0 400 350" class="energy-flow" role="img" aria-label={`Energiefluss: Sonne ${values.pv}, Haus ${values.home}, Netz ${values.grid}, Batterie ${values.bat}, Auto ${values.ev}`}>
       <Flow from="pv" to="home" watts={pv} color="var(--c-pv)" max={max} />
       <Flow from="home" to="grid" watts={exp} color="var(--c-export)" max={max} />
       <Flow from="grid" to="home" watts={imp} color="var(--c-grid)" max={max} />
       <Flow from="home" to="bat" watts={charge} color="var(--c-bat)" max={max} />
       <Flow from="bat" to="home" watts={discharge} color="var(--c-bat)" max={max} />
       <Flow from="home" to="ev" watts={ev} color="var(--c-ev)" max={max} />
-      {Object.entries(NODES).map(([key, n]) => (
-        <g key={key} transform={`translate(${n.x},${n.y})`} class={`node node-${key}`}>
-          <circle r={key === 'home' ? 42 : 37} class="node-ring" style={{ stroke: n.color }} />
-          {key === 'bat' && soc != null && (
-            <circle r="37" class="node-soc" style={{ stroke: n.color, strokeDasharray: `${(soc / 100) * 232.5} 232.5` }} transform="rotate(-90)" />
-          )}
-          <g style={{ color: n.color }} transform="translate(0,-11)"><Icon kind={key} /></g>
-          <text y="19" class="node-value">{nodeValue(key)}</text>
-          <text y={key === 'home' ? 62 : 57} class="node-label">{n.label}</text>
-          <text y={key === 'home' ? 79 : 75} class="node-sub">{key === 'bat' ? values.bat : key === 'grid' ? (imp > exp ? 'Bezug' : exp > 15 ? 'Einspeisung' : 'kein Austausch') : key === 'ev' ? (ev > 15 ? 'lädt' : values.ev) : key === 'home' ? (live?.load_estimated ? 'geschätzt' : 'ohne Auto') : ''}</text>
-        </g>
-      ))}
+      {Object.entries(NODES).map(([key, n]) => {
+        const size = key === 'home' ? 64 : 56
+        const [v, u] = splitUnit(nodeValue(key))
+        return (
+          <g key={key} transform={`translate(${n.x},${n.y})`} class={`node node-${key}`}>
+            <rect x={-size / 2} y={-size / 2} width={size} height={size} rx="16" class="node-tile" />
+            {key === 'bat' && soc != null && (
+              <rect x={-size / 2} y={-size / 2} width={size} height={size} rx="16" class="node-soc"
+                pathLength="100" style={{ stroke: n.color, strokeDasharray: `${soc} 100` }} />
+            )}
+            <g style={{ color: n.color }} transform="scale(1.15)"><Icon kind={key} /></g>
+            <text y={size / 2 + 22} class="node-value">{v}{u && <tspan class="unit" dx="3">{u}</tspan>}</text>
+            <text y={size / 2 + 39} class="node-label">{n.label}</text>
+            <text y={size / 2 + 55} class="node-sub">{subText(key)}</text>
+          </g>
+        )
+      })}
     </svg>
   )
 }

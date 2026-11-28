@@ -15,7 +15,7 @@ import struct
 import time
 from typing import Callable
 
-from .model import Site
+from .model import Site, input_share
 
 log = logging.getLogger("sonnenwerk.simulator")
 
@@ -32,6 +32,13 @@ def s32(v: float) -> list[int]:
 def u64(v: float) -> list[int]:
     v = int(v) & 0xFFFFFFFFFFFFFFFF
     return [(v >> 48) & 0xFFFF, (v >> 32) & 0xFFFF, (v >> 16) & 0xFFFF, v & 0xFFFF]
+
+
+def put_input(bank: "RegisterBank", power_w: float, volts: float, reg_p: int, reg_u: int, reg_i: int) -> None:
+    """One PV input: power W, voltage 0.01 V, current mA."""
+    bank.put(reg_p, s32(power_w))
+    bank.put(reg_u, s32(volts * 100))
+    bank.put(reg_i, s32(power_w / volts * 1000))
 
 
 class RegisterBank:
@@ -146,13 +153,12 @@ class Simulator:
             bank.put(30529, u32(site.totals[name]))
             bank.put(30535, u32(site.day_yield[name]))
             if p > 0:
+                share = input_share(name, ts)
                 bank.put(30775, s32(p))
-                bank.put(30773, s32(p * 0.6 / 0.97))
-                bank.put(30961, s32(p * 0.4 / 0.97))
-                bank.put(30771, s32(34000 + p))
-                bank.put(30959, s32(33000 + p))
+                put_input(bank, p * share / 0.97, 340 + p / 100, 30773, 30771, 30769)
+                put_input(bank, p * (1 - share) / 0.97, 330 + p / 100, 30961, 30959, 30957)
             else:  # SMA reports NaN at night
-                for reg in (30775, 30773, 30961, 30771, 30959):
+                for reg in (30775, 30773, 30961, 30771, 30959, 30769, 30957):
                     bank.put(reg, [0x8000, 0])
             bank.put(30783, u32(23000 + (p / 40)))
             bank.put(30803, u32(5000))
@@ -171,12 +177,11 @@ class Simulator:
         b.put(30529, u32(site.totals["stp80"]))
         b.put(30535, u32(site.day_yield["stp80"]))
         if p > 0:
-            b.put(30773, s32(p * 0.55))
-            b.put(30961, s32(p * 0.45))
-            b.put(30771, s32(52000 + p))
-            b.put(30959, s32(51000 + p))
+            share = input_share("stp80", ts)
+            put_input(b, p * share, 520 + p / 100, 30773, 30771, 30769)
+            put_input(b, p * (1 - share), 510 + p / 100, 30961, 30959, 30957)
         else:
-            for reg in (30773, 30961, 30771, 30959):
+            for reg in (30773, 30961, 30771, 30959, 30769, 30957):
                 b.put(reg, [0x8000, 0])
         b.put(30775, s32(ac) if abs(ac) > 1 else [0x8000, 0])
         b.put(31253, u32(23000 + ac / 80))

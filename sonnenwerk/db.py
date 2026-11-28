@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS inverter_samples (
     source TEXT NOT NULL DEFAULT 'live',
     PRIMARY KEY (ts, device)
 );
+-- per PV input (MPPT) of an inverter, input = "<device>:A" or "<device>:B"
+CREATE TABLE IF NOT EXISTS input_samples (
+    ts INTEGER NOT NULL,
+    input TEXT NOT NULL,
+    power_w REAL,
+    energy_wh REAL NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'live',
+    PRIMARY KEY (ts, input)
+);
 
 -- one row per local calendar day
 CREATE TABLE IF NOT EXISTS daily (
@@ -70,6 +79,14 @@ CREATE TABLE IF NOT EXISTS inverter_daily (
     peak_w REAL,
     source TEXT NOT NULL DEFAULT 'live',
     PRIMARY KEY (day, device)
+);
+CREATE TABLE IF NOT EXISTS input_daily (
+    day TEXT NOT NULL,
+    input TEXT NOT NULL,
+    energy_wh REAL NOT NULL DEFAULT 0,
+    peak_w REAL,
+    source TEXT NOT NULL DEFAULT 'live',
+    PRIMARY KEY (day, input)
 );
 
 CREATE TABLE IF NOT EXISTS events (

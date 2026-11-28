@@ -187,6 +187,12 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     def history_total():
         return engine.stats.total()
 
+    @app.get("/api/roofs")
+    def roofs():
+        """PV inputs (MPPT) of all inverters with live values, today's energy and an
+        orientation guess, plus the roof areas they are grouped into."""
+        return roof_overview(engine, settings)
+
     @app.get("/api/export.csv")
     def export_csv(period: str = "month", key: str | None = None):
         """The figures of one period as CSV (German Excel: ';' and decimal comma)."""
@@ -321,7 +327,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         if key not in defaults:
             raise HTTPException(404, "Unbekannte Einstellung")
         try:
-            check_setting(key, body, defaults)
+            check_setting(key, body, defaults, {d["id"] for d in settings.get("devices") or []})
         except Invalid as exc:
             raise HTTPException(400, str(exc))
         if key == "tariff":
@@ -419,3 +425,61 @@ async def _read_upload(file: UploadFile) -> bytes:
     if len(content) > MAX_UPLOAD:
         raise HTTPException(413, "Datei zu groß (max. 20 MB)")
     return content
+
+
+INPUT_LETTERS = ("A", "B")
+
+
+def _round(value, digits):
+    return round(value, digits) if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value else None
+
+
+def roof_overview(engine, settings) -> dict:
+    live = engine.live or {}
+    day = today(engine.zone)
+    totals = engine.stats._input_totals("day = ?", (day,))
+    guess = engine.stats.input_orientation()
+    inputs = []
+    for dev_id, inv in (live.get("inverters") or {}).items():
+        v = inv.get("values") or {}
+        for letter in INPUT_LETTERS:
+            low = letter.lower()
+            key = f"{dev_id}:{letter}"
+            if f"dc_power_{low}_w" not in v and key not in totals:
+                continue
+            inputs.append({
+                "id": key,
+                "device": dev_id,
+                "device_name": inv.get("name") or dev_id,
+                "input": letter,
+                "label": f"{inv.get('name') or dev_id} · Eingang {letter}",
+                "online": bool(inv.get("online")),
+                "power_w": v.get(f"dc_power_{low}_w"),
+                "voltage_v": _round(v.get(f"dc_voltage_{low}_v"), 1),
+                "current_a": _round(v.get(f"dc_current_{low}_a"), 2),
+                "today_wh": totals.get(key),
+                "suggestion": (guess.get(key) or {}).get("orientation"),
+                "shift_h": (guess.get(key) or {}).get("shift_h"),
+            })
+    known = {i["id"]: i for i in inputs}
+    configured = settings.get("roofs") or []
+    if configured:
+        areas = [dict(r) for r in configured]
+        grouped = {inp for r in configured for inp in r["inputs"]}
+        rest = [i for i in inputs if i["id"] not in grouped]
+        for i in rest:
+            areas.append({"id": "auto-" + i["id"].replace(":", "-").lower(), "name": i["label"], "inputs": [i["id"]], "auto": True})
+    else:
+        areas = [
+            {"id": "auto-" + i["id"].replace(":", "-").lower(), "name": i["label"], "inputs": [i["id"]], "orientation": i["suggestion"], "auto": True}
+            for i in inputs
+        ]
+    for a in areas:
+        members = [known[k] for k in a["inputs"] if k in known]
+        a["power_w"] = sum((m["power_w"] or 0) for m in members if m["online"]) if members else None
+        a["today_wh"] = sum((totals.get(k) or 0) for k in a["inputs"])
+        if not a.get("orientation"):
+            seen = {m["suggestion"] for m in members if m["suggestion"]}
+            a["suggestion"] = seen.pop() if len(seen) == 1 else None
+    return {"inputs": inputs, "areas": areas, "configured": bool(configured)}
+
