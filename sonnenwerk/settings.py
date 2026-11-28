@@ -117,6 +117,12 @@ def defaults(config: Config) -> dict[str, Any]:
 SIM_APART = ("devices", "charging")
 
 
+def _known(value: Any, default: Any) -> Any:
+    if isinstance(value, dict) and isinstance(default, dict) and default:
+        return {k: _known(v, default[k]) for k, v in value.items() if k in default}
+    return value
+
+
 def _merge(base: Any, override: Any) -> Any:
     if isinstance(base, dict) and isinstance(override, dict):
         out = dict(base)
@@ -152,10 +158,9 @@ class Settings:
             merged = {}
             for key, default in self._defaults.items():
                 value = stored.get(key)
-                if isinstance(value, dict) and isinstance(default, dict):
-                    # keys an update removed from the defaults are dropped, so they cannot
-                    # block later saves ("unbekannte Einstellung")
-                    value = {k: v for k, v in value.items() if k in default}
+                # keys an update removed from the defaults are dropped, so they cannot
+                # block later saves ("unbekannte Einstellung")
+                value = _known(value, default)
                 merged[key] = _merge(default, value) if key in stored else copy.deepcopy(default)
             self._cache = merged
         return copy.deepcopy(self._cache)

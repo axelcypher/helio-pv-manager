@@ -455,6 +455,8 @@ class ChargeController:
                 await self._test_task
             except (asyncio.CancelledError, Exception):
                 pass
+        # cancelled before its first step: nothing was written, the final restore may run
+        self.state.test = None
 
     # --- Option B: short tests on the real charger, previous state restored ---------------
     def start_test(self, kind: str, amps: float | None, duration: int) -> dict[str, Any]:
