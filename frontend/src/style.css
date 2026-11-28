@@ -530,3 +530,21 @@ input[type='range']:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 :root[data-theme='light'] .gauge-value { stroke: var(--pv-text); }
 @media (max-width: 760px) { .header-user { display: none; } }
+
+/* desktop: only the content panel scrolls, so its rounded corner stays fixed under the header */
+@media (min-width: 761px) {
+  html, body { height: 100%; overflow: hidden; }
+  .shell { height: calc(100dvh - var(--header-h)); min-height: 0; }
+  .rail { position: static; height: auto; overflow-y: auto; }
+  main { overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+}
+
+/* active page: the icon sits in a pill of the content colour, the label turns full strength */
+.rail a, .rail a:hover { background: none; }
+.rail a.active { background: none; color: var(--text); font-weight: var(--fw-semibold); }
+.rail a.active::before { content: none; }
+.rail a svg { box-sizing: content-box; padding: 6px 16px; border-radius: var(--r-pill); transition: background 0.15s; }
+.rail a:hover svg { background: var(--surface-2); }
+.rail a.active svg { background: var(--surface); color: var(--text); }
+:root[data-theme='light'] .rail a.active svg { box-shadow: 0 0 0 1px var(--line); }
+.bottombar a.active { color: var(--text); font-weight: var(--fw-semibold); }
