@@ -11,9 +11,9 @@ from datetime import datetime
 from typing import Any
 
 from .config import Config
-from .controller import MODES, ChargeController
+from .controller import de, MODES, ChargeController
 from .db import ENERGY_FIELDS, Database
-from .devices import AbbTerraAC, Driver, SmaEnergyMeter, SmaInverter, SmaStorage, make_driver
+from .devices import AbbTerraAC, Driver, SmaEnergyMeter, SmaHybrid, SmaInverter, SmaStorage, make_driver
 from .energy import Accumulator
 from .notify import Notifier
 from .prices import fetch_prices, household_ct
@@ -32,6 +32,19 @@ EVENT_RULES = {
     "battery_full": "battery_full",
     "control_fallback": "control_fallback",
 }
+
+
+def _ac_power(inv: dict[str, Any]) -> float:
+    """AC output of an inverter; for a hybrid the AC power (battery included). Without an AC
+    value (NaN, e.g. while the battery charges from the grid) it is estimated from PV and
+    battery power."""
+    v = inv.get("values") or {}
+    if not inv.get("hybrid"):
+        return float(inv.get("power_w") or 0)
+    ac = v.get("ac_power_w")
+    if ac:
+        return float(ac)
+    return float(v.get("power_w") or 0) + float(v.get("discharge_w") or 0) - float(v.get("charge_w") or 0)
 
 
 class Engine:
@@ -65,6 +78,7 @@ class Engine:
         self.tasks: list[asyncio.Task] = []
         self.price_status: dict[str, Any] = {"last": None, "error": None, "count": 0}
         self._rebuild = True
+        self._built_conf: dict[str, Any] = {}
         settings.on_change(self._settings_changed)
 
     # --- lifecycle ----------------------------------------------------------------------
@@ -72,19 +86,43 @@ class Engine:
         if key == "devices":
             self._rebuild = True
 
-    def _fallback_result(self, passed: bool) -> None:
-        self.settings.set("charging", {"fallback_verified": passed})
+    def _fallback_result(self, result: dict[str, Any]) -> None:
+        """Result of the fallback test: fallback_verified and timeout_safe, both bool."""
+        self.settings.set("charging", {k: bool(result.get(k)) for k in ("fallback_verified", "timeout_safe")})
+
+    @staticmethod
+    def _control_identity(devices: list[dict[str, Any]]) -> dict[str, Any]:
+        """What the control writes to: wallbox and storage with their connection. A change
+        here needs a restore of the old device; other device edits do not."""
+        keys = ("kind", "host", "port", "unit", "transport", "register_map", "allow_writes", "enabled")
+        return {
+            d["id"]: {k: d.get(k) for k in keys}
+            for d in devices
+            if d.get("kind") in ("abb_terra_ac", "sma_storage", "sma_hybrid") and d.get("enabled", True)
+        }
 
     async def _build_drivers(self) -> None:
-        if self.drivers:
+        devices = self.settings.get("devices")
+        new_conf = self._control_identity(devices)
+        if self.drivers and new_conf != self._built_conf:
             # leave the old devices as they were without the app before replacing them
             await self.controller.restore()
+        old_wb = {k: v for k, v in self._built_conf.items() if v["kind"] == "abb_terra_ac"}
+        new_wb = {k: v for k, v in new_conf.items() if v["kind"] == "abb_terra_ac"}
+        strip = lambda m: {k: {x: y for x, y in v.items() if x != "allow_writes"} for k, v in m.items()}  # noqa: E731
+        if self._built_conf and strip(old_wb) != strip(new_wb):
+            # another charger (or another way to reach it): the fallback test must be repeated
+            charging = self.settings.get("charging")
+            if charging.get("fallback_verified") or charging.get("timeout_safe") is not None:
+                self.settings.set("charging", {"fallback_verified": False, "timeout_safe": None})
+                await self.event("warning", "control", "Wallbox-Verbindung geändert: Rückfalltest bitte wiederholen", notify=False)
         for d in self.drivers:
             d.close()
         self.drivers = [d for d in (make_driver(c) for c in self.settings.get("devices")) if d is not None]
         self.controller.wallbox = next((d for d in self.drivers if isinstance(d, AbbTerraAC)), None)
         self.controller.storage = next((d for d in self.drivers if isinstance(d, SmaStorage)), None)
         self.controller.state.timeout_set = False
+        self._built_conf = new_conf
         self._rebuild = False
 
     async def start(self) -> None:
@@ -105,6 +143,8 @@ class Engine:
             except (asyncio.CancelledError, Exception):
                 pass
         self.shutting_down = True
+        # a running test restores its own state first, then the final restore follows
+        await self.controller.cancel_test()
         await self.controller.restore()
         self.accumulator.flush()
         for d in self.drivers:
@@ -139,7 +179,8 @@ class Engine:
             await asyncio.sleep(max(0.5, self.config.poll_interval - (time.monotonic() - started)))
 
     async def poll_once(self, now: float | None = None) -> dict[str, Any]:
-        if self._rebuild:
+        if self._rebuild and not self.controller.test_running():
+            # never swap drivers under a running test (it holds its own wallbox object)
             await self._build_drivers()
         now = time.time() if now is None else now
         silenced = now < self.controller.silence_wallbox_until or self.controller.state.test is not None
@@ -177,13 +218,19 @@ class Engine:
         storage = wallbox = meter = inverter_grid = None
         for d in self.drivers:
             v = d.state.values if d.state.online else None
-            if isinstance(d, SmaInverter):
-                inverters[d.id] = {"name": d.name, "online": d.state.online, "power_w": (v or {}).get("power_w", 0), "day_wh": (v or {}).get("day_wh"), "values": v}
+            if isinstance(d, (SmaInverter, SmaHybrid)):
+                # a hybrid is a generator (its PV inputs) and the storage at the same time
+                inverters[d.id] = {"name": d.name, "online": d.state.online, "power_w": (v or {}).get("power_w", 0), "day_wh": (v or {}).get("day_wh"), "values": v, "hybrid": isinstance(d, SmaHybrid)}
                 if v:
-                    counters["inv_total:" + d.id] = v.get("total_wh")
+                    if not isinstance(d, SmaHybrid):
+                        # the hybrid's total yield counts AC output (battery included):
+                        # its PV energy is integrated from the DC power instead
+                        counters["inv_total:" + d.id] = v.get("total_wh")
                     if inverter_grid is None and "grid_import_w" in v:
                         inverter_grid = v
-            elif isinstance(d, SmaStorage):
+            if isinstance(d, SmaInverter):
+                continue
+            if isinstance(d, SmaStorage):
                 storage = v
                 if v:
                     counters["grid_import_total_wh"] = v.get("grid_import_total_wh")
@@ -205,7 +252,14 @@ class Engine:
         charge = float((storage or {}).get("charge_w", 0) or 0)
         discharge = float((storage or {}).get("discharge_w", 0) or 0)
         ev = float((wallbox or {}).get("power_w", 0) or 0)
-        load = max(0.0, pv + imp + discharge - exp - charge)
+        hybrids = [i for i in inverters.values() if i.get("hybrid") and i["online"]]
+        if hybrids and all(i["online"] for i in inverters.values()):
+            # the hybrid's AC power already contains the battery, so the AC side is exact
+            # (no conversion losses between PV, battery and AC in the balance)
+            ac = sum(_ac_power(i) for i in inverters.values())
+            load = max(0.0, ac + imp - exp)
+        else:
+            load = max(0.0, pv + imp + discharge - exp - charge)
         return {
             "ts": now,
             "simulation": self.config.simulation,
@@ -231,9 +285,16 @@ class Engine:
             "wallbox": wallbox,
             "counters": counters,
             "devices": [d.state.as_dict() for d in self.drivers],
-            "price_ct": self.current_price_ct(now),
-            "price_kind": self.price_kind(now),
+            **self._price(now),
         }
+
+    def _price(self, now: float) -> dict[str, Any]:
+        # a database problem with prices must never take the snapshot (and the control) down
+        try:
+            return {"price_ct": self.current_price_ct(now), "price_kind": self.price_kind(now)}
+        except Exception:
+            log.exception("Preis nicht lesbar")
+            return {"price_ct": 0.0, "price_kind": "fallback"}
 
     def _storage_configured(self) -> bool:
         return any(isinstance(d, SmaStorage) for d in self.drivers)
@@ -257,7 +318,9 @@ class Engine:
         row = self.db.one("SELECT * FROM daily WHERE day=?", (day,)) or {}
         totals = {f: float(row.get(f) or 0.0) for f in ENERGY_FIELDS}
         b = self.accumulator.bucket
-        if b is not None and local_day(b.start, self.zone) == day:
+        # an imported daily value already covers the whole day: adding the live bucket
+        # would count it twice
+        if b is not None and local_day(b.start, self.zone) == day and row.get("source") not in ("import", "import_month"):
             totals["pv_wh"] += sum(b.inv_integrated.values()) if b.inv_integrated else b.integrated.get("pv_w", 0.0)
             totals["import_wh"] += b.integrated.get("import_w", 0.0)
             totals["export_wh"] += b.integrated.get("export_w", 0.0)
@@ -329,14 +392,14 @@ class Engine:
             s["_last"] = now
             s["max_power_w"] = max(s.get("max_power_w") or 0.0, snap["ev_w"])
             if charging and not self.was_charging:
-                await self.event("info", "charge_start", f"Auto lädt ({snap['ev_w'] / 1000:.1f} kW, Modus {MODES.get(mode, mode)})", "wallbox")
+                await self.event("info", "charge_start", f"Auto lädt mit {de(snap['ev_w'] / 1000)} kW (Modus {MODES.get(mode, mode)})", "wallbox")
             if not plugged:
                 self._finish_session(now)
                 share = (s["pv_wh"] + s["bat_wh"]) / s["energy_wh"] * 100 if s["energy_wh"] > 0 else 0
                 if s["energy_wh"] > 50:
                     await self.event(
                         "info", "charge_end",
-                        f"Ladevorgang beendet: {s['energy_wh'] / 1000:.1f} kWh geladen, {share:.0f} % aus PV und Batterie, ca. {s['cost_eur']:.2f} €",
+                        f"Ladevorgang beendet: {de(s['energy_wh'] / 1000)} kWh geladen, {share:.0f} % aus PV und Batterie, ca. {de(s['cost_eur'], 2)} €",
                         "wallbox",
                     )
             elif int(now) % 60 < self.config.poll_interval:
@@ -392,9 +455,9 @@ class Engine:
     async def _daily_summary(self, day: str) -> None:
         t = self.today_totals()
         text = (
-            f"Erzeugung {t['pv_wh'] / 1000:.1f} kWh, Verbrauch {t['load_wh'] / 1000:.1f} kWh, "
-            f"Netzbezug {t['import_wh'] / 1000:.1f} kWh, Einspeisung {t['export_wh'] / 1000:.1f} kWh, "
-            f"Auto {t['ev_wh'] / 1000:.1f} kWh. Autarkie {((t.get('autarky_rate') or 0) * 100):.0f} %."
+            f"Erzeugung {de(t['pv_wh'] / 1000)} kWh, Verbrauch {de(t['load_wh'] / 1000)} kWh, "
+            f"Netzbezug {de(t['import_wh'] / 1000)} kWh, Einspeisung {de(t['export_wh'] / 1000)} kWh, "
+            f"Auto {de(t['ev_wh'] / 1000)} kWh. Autarkie {((t.get('autarky_rate') or 0) * 100):.0f} %."
         )
         await self.notifier.notify("daily_summary", f"Tagesbilanz {day}", text)
 

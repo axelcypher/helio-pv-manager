@@ -10,12 +10,13 @@ nach PV-Überschuss gesteuert und lädt ohne die App weiter wie bisher.
 
 | Gerät | Adresse (der Anlage) | Register |
 | --- | --- | --- |
-| SMA Sunny Boy 3.0 | 192.0.2.10:502, Unit 3 | 30775 AC-Leistung, 30529 Gesamtertrag, 30535 Tagesertrag, DC A/B, Zustand 30201 |
-| SMA Sunny Boy 4.0 | 192.0.2.11:502, Unit 3 | wie oben |
-| SMA Sunny Boy Storage 3.7 | 192.0.2.13:502, Unit 3 | 30845 SoC, 31393/31395 Lade-/Entladeleistung, 31397/31401 Zähler, **30865/30867 Netzbezug/-einspeisung** und 30581/30583 Zähler (vom Sunny Home Manager 2.0) |
-| ABB Terra AC | Modbus-TCP-Gateway, IP noch offen | 4006h–401Eh lesen, 4100h Stromgrenze, 4105h Sitzung, 4106h Timeout (ABB *Terra AC Modbus Communication* v1.7) |
+| SMA Sunny Boy 3.0 | 192.0.2.10:502, Unit 3, FC 4 | 30775 AC-Leistung, 30529 Gesamtertrag, 30535 Tagesertrag, DC A/B, Zustand 30201, **30865/30867 Netzbezug/-einspeisung** und 30581/30583 Zähler (vom Sunny Home Manager 2.0) |
+| SMA Sunny Boy 4.0 | 192.0.2.11:502, Unit 3, FC 4 | wie oben (zweite Quelle für die Netzwerte) |
+| SMA Sunny Tripower 8.0 SE (Hybrid) + Batterie | 192.0.2.12:502, Unit 3, FC 4 | PV = 30773 + 30961 (DC A/B), 30775 AC-Leistung inkl. Batterie, 30845 SoC, 31393/31395 Lade-/Entladeleistung, 30955 Batteriestatus, Netzwerte wie oben; 31397/31401 fehlen (Batterie-Energie wird integriert) |
+| ABB Terra AC 11 | Gateway RS485 192.0.2.90:8080, Modbus RTU über TCP, Unit 1 | 4006h–401Eh lesen, 4100h Stromgrenze, 4105h Sitzung, 4106h Timeout (ABB *Terra AC Modbus Communication* v1.7); am Gateway bisher Exception 02, daher deaktiviert und „nicht verifiziert“ |
 
-Der Sunny Home Manager 2.0 spricht selbst kein Modbus; seine Messwerte kommen über den Storage.
+Der Sunny Home Manager 2.0 spricht selbst kein Modbus; seine Messwerte kommen über die
+Wechselrichter. Hausverbrauch = AC aller Wechselrichter (beim Hybrid inkl. Batterie) + Bezug − Einspeisung.
 Alle Adressen sind in der Oberfläche unter **Einstellungen → Geräte** änderbar.
 
 ## Ladesteuerung
@@ -31,8 +32,13 @@ Leistungsvorgabe des Storage (40151/40149), wenn sie nicht ins Auto entladen sol
 - Ohne angestecktes Auto und bei jedem Beenden setzt sie den Rückfallstrom (Standard 16 A = wie bisher).
 - Sie setzt den Kommunikations-Timeout (4106h) und schreibt die Vorgabe regelmäßig neu.
 - Was die Terra AC nach dem Timeout tut, beschreibt ABB nicht. Der **Rückfalltest** unter *Laden →
-  Ausfallsicherheit* prüft es am echten Gerät (kurzer Test, danach wird der vorherige Zustand
-  wiederhergestellt).
+  Ausfallsicherheit* prüft es am echten Gerät in zwei Schritten: Schweigen während das Auto
+  langsam lädt (lädt es weiter? → `timeout_safe`) und Schweigen aus einer Pause (lädt es von
+  selbst wieder? → `fallback_verified`). Bis `timeout_safe` gilt, schreibt die App den längsten
+  Timeout (65535 s); bis beides bestanden ist, pausiert sie nie. Ein Wechsel der
+  Wallbox-Verbindung setzt beides zurück. Danach wird der vorherige Zustand wiederhergestellt.
+- Die Batteriesperre (externe Leistungsvorgabe 40151/40149) wird jede Minute erneuert, bei
+  weiterer Entladung schneller; wirkt sie nicht, meldet die App das statt „gesperrt“.
 - `SONNENWERK_CONTROL=false` schaltet alle Schreibzugriffe ab (nur Anzeige).
 
 ## Simulator
@@ -51,9 +57,12 @@ Tageswerte; Monate, Jahre, Gesamt sind Summen der Tage. Energie aus den Gerätez
 sonst integriert. Rund 330 Byte pro Fünf-Minuten-Zeile, etwa 30–40 MB pro Jahr; der aktuelle
 Bedarf steht unter *Einstellungen → System*. Aufbewahrung ist einstellbar (Standard: unbegrenzt).
 
-**Sunny-Portal-Import**: CSV-Export (Tag/Monat/Jahr) unter *Einstellungen → Import* hochladen;
-Vorschau der erkannten Spalten, dann Import. Eine Datei wird nur einmal importiert, gemessene
-Werte werden nie überschrieben.
+**Sunny-Portal-Import**: CSV-Export unter *Einstellungen → Import* hochladen, auch mehrere
+Dateien auf einmal. Erkannt werden das ennexOS-Format „Analyse Pro“ (Spalten
+`<Größe> [kW] / <Gerät>`, Werte je Wechselrichter, Batterie und Ladezustand; doppelte Netzwerte
+von Anlage und Home Manager werden nur einmal gezählt) und die klassischen Exporte
+(Tag/Monat/Jahr). Vorschau der erkannten Spalten, dann Import. Eine Datei wird nur einmal
+importiert, überlappende Wochen ersetzen statt zu addieren, gemessene Werte werden nie überschrieben.
 
 **Euro**: Standard ist der Day-Ahead-Börsenpreis von energy-charts.info (ohne API-Key) plus
 Aufschlag und MwSt.; ein fester Preis und die Einspeisevergütung lassen sich eintragen.

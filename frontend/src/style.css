@@ -109,11 +109,17 @@ main { min-width: 0; }
 .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent); }
 .dot.off { background: var(--err); }
 .sim-badge, .tag {
-  display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px;
+  display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px;
   background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent-text); width: fit-content;
 }
 .tag { margin-left: 8px; vertical-align: middle; }
-.tag.live { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok-text); }
+.tag.live, .tag.ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok-text); }
+.tag.bad { background: color-mix(in srgb, var(--err) 16%, transparent); color: var(--text); }
+input[aria-invalid="true"] { border-color: var(--err); }
+.checks { list-style: none; padding: 0; margin: 4px 0 8px; display: grid; gap: 4px; }
+.checks li::before { content: "○ "; color: var(--text-dim); }
+.checks li.ok::before { content: "✓ "; color: var(--ok-text); }
+.checks li.bad::before { content: "✗ "; color: var(--err); }
 
 /* grid & cards */
 .grid { display: grid; gap: 18px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -314,8 +320,8 @@ tr:last-child td { border-bottom: 0; }
     background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(16px); border-top: 1px solid var(--border);
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
   }
-  .bottombar a { display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--text-dim); font-size: 10.5px; padding: 4px 2px; border-radius: 10px; flex: 1; min-width: 0; }
-  .bottombar a.active { color: var(--accent-text); }
+  .bottombar a { display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--text); opacity: .78; font-size: 12px; padding: 4px 2px; border-radius: 10px; flex: 1; min-width: 0; }
+  .bottombar a.active { color: var(--accent-text); opacity: 1; }
   .bottombar a:hover { text-decoration: none; }
   .toolbar { gap: 10px; }
   .segmented button { padding: 7px 10px; }

@@ -69,7 +69,8 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         if os.environ.get("SONNENWERK_EMBEDDED_SIMULATOR", "").lower() in {"1", "true", "yes"}:
             from .simulator.server import run as run_sim
 
-            sim_task = asyncio.create_task(run_sim("127.0.0.1", 1502))
+            sim_task = asyncio.create_task(run_sim("127.0.0.1", config.simulator_port))
+            sim_task.add_done_callback(lambda t: t.cancelled() or t.exception() is None or log.error("Eingebauter Simulator beendet: %s", t.exception()))
             await asyncio.sleep(0.3)
         if start_engine:
             await engine.start()
@@ -240,7 +241,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
 
     @app.put("/api/charging")
     def charging_update(body: dict[str, Any] = Body(...)):
-        if "fallback_verified" in body:
+        if "fallback_verified" in body or "timeout_safe" in body:
             raise HTTPException(400, "Wird nur vom Rückfalltest gesetzt")
         current = settings.get("charging")
         merged = {**current, **body}
@@ -260,8 +261,9 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     async def charging_test(req: TestRequest):
         if req.kind not in ("current", "fallback"):
             raise HTTPException(400, "Test: current oder fallback")
-        if req.kind == "current" and (req.amps is None or not 0 <= req.amps <= 32):
-            raise HTTPException(400, "Strom 0 bis 32 A angeben")
+        max_a = float(settings.get("charging")["max_a"])
+        if req.kind == "current" and (req.amps is None or not 0 <= req.amps <= max_a):
+            raise HTTPException(400, f"Strom 0 bis {max_a:g} A angeben (höchstens der eingestellte Maximalstrom)")
         try:
             return engine.controller.start_test(req.kind, req.amps, req.duration)
         except RuntimeError as exc:
@@ -327,11 +329,14 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         return results
 
     # --- import -------------------------------------------------------------------------
+    def _inverter_names() -> dict[str, str]:
+        return {d["id"]: d.get("name") or d["id"] for d in settings.get("devices") if d.get("kind") in ("sma_inverter", "sma_hybrid", "sma_storage")}
+
     @app.post("/api/import/preview")
     async def import_preview(file: UploadFile = File(...)):
         content = await _read_upload(file)
         try:
-            info = await asyncio.to_thread(run_import, db, content, file.filename or "upload.csv", engine.zone, False)
+            info = await asyncio.to_thread(run_import, db, content, file.filename or "upload.csv", engine.zone, False, _inverter_names())
         except ImportError_ as exc:
             raise HTTPException(400, str(exc))
         return info
@@ -340,7 +345,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     async def import_commit(file: UploadFile = File(...)):
         content = await _read_upload(file)
         try:
-            info = await asyncio.to_thread(run_import, db, content, file.filename or "upload.csv", engine.zone, True)
+            info = await asyncio.to_thread(run_import, db, content, file.filename or "upload.csv", engine.zone, True, _inverter_names())
         except ImportError_ as exc:
             raise HTTPException(400, str(exc))
         if info.get("already_imported"):

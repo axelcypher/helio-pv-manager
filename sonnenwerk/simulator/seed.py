@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from ..db import Database
 from ..energy import refresh_day, split_ev, write_sample
 from ..timeutil import BUCKET, local_day
-from .model import Site
+from .model import ARRAYS, Site
 
 log = logging.getLogger(__name__)
 
@@ -28,13 +28,13 @@ def seed(db: Database, days: int, zone: ZoneInfo, end: float | None = None, step
     session = None
     with db.tx():
         for b in range(start, end, BUCKET):
-            acc = {k: 0.0 for k in ("sb30", "sb40", "house", "ev", "charge", "discharge", "import", "export")}
+            acc = {k: 0.0 for k in (*ARRAYS, "house", "ev", "charge", "discharge", "import", "export")}
             soc = None
             peak = 0.0
             for t in range(b, b + BUCKET, step):
                 # a simple PV-surplus controller for the car (as the app would do)
                 now = site.now or site.step(t, 1.0)
-                surplus = now.get("sb30", 0) + now.get("sb40", 0) - now.get("house", 0) - (1500 if now.get("soc", 0) < 80 else 0)
+                surplus = now.get("pv", 0) - now.get("house", 0) - (1500 if now.get("soc", 0) < 80 else 0)
                 amps = math.floor(surplus / 690)
                 # "Nur Sonnenstrom" in the sunny months, "Sonne + etwas Netz" in winter, with
                 # the battery kept out of the car, as the app does
@@ -45,14 +45,15 @@ def seed(db: Database, days: int, zone: ZoneInfo, end: float | None = None, step
                     site.wallbox.limit_a = max(6, min(16, amps))
                 else:
                     site.wallbox.limit_a = min(16, amps) if amps >= 6 else 0
-                site.battery.hold = site.wallbox.limit_a >= 6
+                # the app holds the battery only while the car actually draws power
+                site.battery.hold = site.car.plugged and site.car.need_wh > 0 and site.wallbox.limit_a >= 6
                 now = site.step(t, step)
                 for k in acc:
                     acc[k] += now[k] * step / 3600
                 soc = now["soc"]
-                peak = max(peak, now["sb30"] + now["sb40"])
+                peak = max(peak, now["pv"])
             n = BUCKET / 3600
-            pv_wh = acc["sb30"] + acc["sb40"]
+            pv_wh = sum(acc[a] for a in ARRAYS)
             load_wh = acc["house"] + acc["ev"]
             ev_pv, ev_bat = split_ev(pv_wh, load_wh, acc["ev"], acc["discharge"])
             row = {
@@ -76,7 +77,7 @@ def seed(db: Database, days: int, zone: ZoneInfo, end: float | None = None, step
                 "ev_bat_wh": round(ev_bat, 2),
                 "source": "sim",
             }
-            write_sample(db, row, {"sb30": (round(acc["sb30"], 2), row["pv_w"] * acc["sb30"] / pv_wh if pv_wh else 0), "sb40": (round(acc["sb40"], 2), row["pv_w"] * acc["sb40"] / pv_wh if pv_wh else 0)})
+            write_sample(db, row, {a: (round(acc[a], 2), round(acc[a] / n, 1)) for a in ARRAYS})
             touched.add(local_day(b, zone))
             rows += 1
             # sessions

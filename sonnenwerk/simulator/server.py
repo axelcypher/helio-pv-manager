@@ -2,7 +2,7 @@
 
     python -m sonnenwerk.simulator [--host 0.0.0.0] [--base-port 1502]
 
-Ports (base 1502): 1502 Sunny Boy 3.0, 1503 Sunny Boy 4.0, 1504 Sunny Boy Storage 3.7
+Ports (base 1502): 1502 Sunny Boy 3.0, 1503 Sunny Boy 4.0, 1504 Sunny Tripower 8.0 SE (PV und Batterie)
 (with the grid values of the Sunny Home Manager), 1505 ABB Terra AC.
 """
 
@@ -162,13 +162,29 @@ class Simulator:
             bank.put(30867, s32(now["export"]))
             bank.put(30581, u32(site.totals["import"]))
             bank.put(30583, u32(site.totals["export"]))
+        # the storage bank is the Sunny Tripower 8.0 SE: PV inputs, battery, AC output
         b = self.storage
+        p = now["stp80"]
+        ac = p + now["discharge"] - now["charge"]
         b.put(30201, u32(307))
+        b.put(30005, u32(3000000003 % 4_000_000_000))
+        b.put(30529, u32(site.totals["stp80"]))
+        b.put(30535, u32(site.day_yield["stp80"]))
+        if p > 0:
+            b.put(30773, s32(p * 0.55))
+            b.put(30961, s32(p * 0.45))
+            b.put(30771, s32(52000 + p))
+            b.put(30959, s32(51000 + p))
+        else:
+            for reg in (30773, 30961, 30771, 30959):
+                b.put(reg, [0x8000, 0])
+        b.put(30775, s32(ac) if abs(ac) > 1 else [0x8000, 0])
+        b.put(31253, u32(23000 + ac / 80))
+        b.put(30803, u32(5000))
+        b.put(30955, u32(2292 if now["charge"] > 0 else 2293 if now["discharge"] > 0 else 2291))
         b.put(30845, u32(round(now["soc"])))
         b.put(31393, u32(now["charge"]))
         b.put(31395, u32(now["discharge"]))
-        b.put(31397, u64(site.totals["bat_charge"]))
-        b.put(31401, u64(site.totals["bat_discharge"]))
         b.put(30851, u32(39000 + now["soc"] * 20))
         b.put(30843, s32((now["discharge"] - now["charge"]) / 3.9))
         b.put(30849, s32(210))

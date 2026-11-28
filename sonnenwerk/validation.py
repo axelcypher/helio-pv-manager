@@ -9,6 +9,9 @@ from .devices import DRIVERS
 from .modbus import TRANSPORTS
 
 
+MASK = "••••••"  # a secret sent back masked by the UI (settings.MASK)
+
+
 class Invalid(ValueError):
     pass
 
@@ -19,7 +22,11 @@ def _is_number(value: Any) -> bool:
 
 def check_shape(value: Any, default: Any, path: str) -> None:
     """Same structure and types as the defaults; unknown keys are rejected."""
-    if isinstance(default, dict):
+    if default is None:
+        # a tri-state value (untested / yes / no), e.g. charging.timeout_safe
+        if value is not None and not isinstance(value, bool):
+            raise Invalid(f"{path}: ja/nein erwartet")
+    elif isinstance(default, dict):
         if not isinstance(value, dict):
             raise Invalid(f"{path}: Objekt erwartet")
         for key, sub in value.items():
@@ -53,7 +60,7 @@ def check_charging(merged: dict[str, Any], defaults: dict[str, Any]) -> None:
         raise Invalid("Ströme müssen 6 ≤ Min ≤ Max ≤ 32 A erfüllen")
     if not (6 <= float(merged["fallback_a"]) <= 32):
         raise Invalid("Rückfallstrom: 6 bis 32 A (darunter wäre es eine Pause)")
-    if int(merged["phases"]) not in (1, 3):
+    if merged["phases"] not in (1, 3) or isinstance(merged["phases"], bool) or not float(merged["phases"]).is_integer():
         raise Invalid("Phasen: 1 oder 3")
     _range(merged, "voltage", 180, 260, "Spannung")
     _range(merged, "comm_timeout_s", 10, 65535, "Timeout")
@@ -92,7 +99,7 @@ def check_devices(devices: Any) -> None:
             raise Invalid(f"{dev['id']}: Lesefunktion 3 oder 4")
         if "transport" in dev and dev["transport"] not in TRANSPORTS:
             raise Invalid(f"{dev['id']}: Transport tcp oder rtu_over_tcp")
-        for key in ("enabled", "allow_writes", "multicast"):
+        for key in ("enabled", "allow_writes", "multicast", "grid_meter"):
             if key in dev and not isinstance(dev[key], bool):
                 raise Invalid(f"{dev['id']}: {key} ja/nein")
         for key in ("name", "serial", "register_map"):
@@ -109,8 +116,11 @@ def check_setting(key: str, value: Any, defaults: dict[str, Any]) -> None:
         merged = {**defaults["tariff"], **value}
         if merged["import_mode"] not in ("dynamic", "fixed"):
             raise Invalid("Tarif: dynamic oder fixed")
-        for k in ("import_ct", "dynamic_surcharge_ct", "feedin_ct", "monthly_base_eur"):
-            _range(merged, k, 0, 1000, k)
+        # plausible ranges catch a lost decimal comma (32,5 typed as 325)
+        _range(merged, "import_ct", 1, 150, "Strompreis (ct/kWh)")
+        _range(merged, "dynamic_surcharge_ct", 0, 100, "Aufschlag (ct/kWh)")
+        _range(merged, "feedin_ct", 0, 100, "Einspeisevergütung (ct/kWh)")
+        _range(merged, "monthly_base_eur", 0, 200, "Grundpreis (€/Monat)")
         _range(merged, "vat_percent", 0, 100, "MwSt")
     if key == "retention":
         merged = {**defaults["retention"], **value}
@@ -121,3 +131,19 @@ def check_setting(key: str, value: Any, defaults: dict[str, Any]) -> None:
         for addr in email.get("to", []):
             if not isinstance(addr, str) or "@" not in addr or len(addr) > 200:
                 raise Invalid("E-Mail-Empfänger ungültig")
+        discord = value.get("discord", {})
+        hook = discord.get("webhook", "")
+        if hook and hook != MASK and not _DISCORD.match(hook):
+            raise Invalid("Discord: Webhook-Adresse von discord.com erwartet (https://discord.com/api/webhooks/…)")
+        telegram = value.get("telegram", {})
+        token = telegram.get("token", "")
+        if token and token != MASK and not _TELEGRAM_TOKEN.match(token):
+            raise Invalid("Telegram: Bot-Token im Format 123456:ABC… erwartet")
+        chat = telegram.get("chat_id", "")
+        if chat and not re.fullmatch(r"-?\d{1,20}|@[A-Za-z0-9_]{5,32}", chat):
+            raise Invalid("Telegram: Chat-ID ist eine Zahl oder @kanalname")
+
+
+# webhooks only to Discord itself: the server must not be made to post to other hosts
+_DISCORD = re.compile(r"^https://(?:(?:ptb|canary)\.)?(?:discord\.com|discordapp\.com)/api/webhooks/\d+/[A-Za-z0-9_-]+$")
+_TELEGRAM_TOKEN = re.compile(r"^\d{5,15}:[A-Za-z0-9_-]{30,50}$")

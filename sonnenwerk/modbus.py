@@ -28,6 +28,10 @@ class ModbusError(Exception):
     pass
 
 
+class ModbusExceptionResponse(ModbusError):
+    """The device answered, but with a Modbus exception (e.g. 02: register does not exist)."""
+
+
 def words_to_int(words: Sequence[int]) -> int:
     value = 0
     for w in words:
@@ -102,7 +106,7 @@ class ModbusDevice:
                 self.close()
                 raise ModbusError(f"{self.host}:{self.port} Register {address}: {exc}") from exc
             if rr.isError():
-                raise ModbusError(f"{self.host}:{self.port} Register {address}: {rr}")
+                raise ModbusExceptionResponse(f"{self.host}:{self.port} Register {address}: {rr}")
             return list(rr.registers)
 
     async def write(self, address: int, values: Sequence[int]) -> None:

@@ -46,6 +46,89 @@ EXCLUDE: dict[str, tuple[str, ...]] = {
 }
 
 
+# ennexOS ("Analyse Pro") exports name every column "<measure> [<unit>] / <device>", where the
+# device is the plant itself, the Home Manager or one inverter, e.g.
+# "Leistung Netzbezug [kW] / Home Manager 2.0" or "Leistung [kW] / SB3.0-1AV-41 001".
+ENNEXOS_COLUMN = re.compile(r"^(?P<measure>.*?)\s*\[(?P<unit>[^\]]+)\]\s*/\s*(?P<device>.+?)\s*$")
+PV_MEASURES = {"leistung", "pv-leistung", "pv-erzeugung", "erzeugung", "ertrag", "energie", "pv-ertrag", "gesamtertrag"}
+
+
+def model_token(name: str) -> str | None:
+    """'SB3.0-1AV-41 001' and 'Sunny Boy 3.0' -> 'sb3.0'; 'STP8.0-3SE-40 003' -> 'stp8.0'."""
+    low = (name or "").lower()
+    for long, short in (("sunny boy storage", "sbs"), ("sunny tripower", "stp"), ("sunny boy", "sb"), ("sunny island", "si")):
+        low = low.replace(long, short)
+    m = re.search(r"\b(sbs|stp|sb|si)\s*(\d+(?:[.,]\d)?)", low)
+    return f"{m.group(1)}{m.group(2).replace(',', '.')}" if m else None
+
+
+def _inverter_id(label: str, known: dict[str, str]) -> str:
+    """Configured inverter whose name has the same model, else a stable id from the label."""
+    token = model_token(label)
+    if token:
+        for dev_id, name in known.items():
+            if model_token(name) == token or model_token(dev_id) == token:
+                return dev_id
+    if token:
+        return token.replace(".", "")  # "stp8.0" -> "stp80", the id scheme of the device list
+    return re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:32] or "wechselrichter"
+
+
+def _ennexos_columns(header: list[str], plant: str | None, known: dict[str, str]) -> tuple[list[dict[str, Any]], list[str]] | None:
+    parsed = {c: ENNEXOS_COLUMN.match(h.strip()) for c, h in enumerate(header) if c > 0}
+    if not parsed or sum(1 for m in parsed.values() if m) < max(2, len(parsed) // 2):
+        return None
+    devices = [m.group("device") for m in parsed.values() if m]
+    if not plant:
+        # the plant column comes first in every profile
+        plant = devices[0]
+    cols: list[dict[str, Any]] = []
+    ignored: list[str] = []
+    grid: dict[str, list[tuple[int, dict[str, Any]]]] = {"import": [], "export": []}
+    for col, m in parsed.items():
+        name = header[col].strip()
+        if not m:
+            ignored.append(name)
+            continue
+        measure = re.sub(r"\s+", " ", m.group("measure").lower()).strip()
+        device = m.group("device")
+        unit = m.group("unit").strip()
+        at_plant = device == plant
+        f, energy = _factor(unit)
+        base = {"col": col, "header": name, "unit": unit, "factor": f, "energy": energy}
+        if "ladezustand" in measure:
+            cols.append({**base, "field": "soc", "unit": "%", "factor": 1.0, "energy": False, "combine": "avg"})
+        elif "batterie" in measure and ("bezug" in measure or ("ladung" in measure and "entladung" not in measure)):
+            cols.append({**base, "field": "bat_charge", "combine": "sum"})
+        elif "batterie" in measure and ("einspeisung" in measure or "entladung" in measure):
+            cols.append({**base, "field": "bat_discharge", "combine": "sum"})
+        elif "netzbezug" in measure:
+            grid["import"].append((0 if at_plant else 1, {**base, "field": "import"}))
+        elif "netzeinspeisung" in measure:
+            grid["export"].append((0 if at_plant else 1, {**base, "field": "export"}))
+        elif measure in PV_MEASURES or measure.startswith("leistung pv") or measure.startswith("pv-"):
+            if at_plant:
+                cols.append({**base, "field": "pv"})
+            else:
+                dev = _inverter_id(device, known)
+                cols.append({**base, "field": "inverter", "device": dev, "device_label": device})
+        elif at_plant and ("gesamtverbrauch" in measure or measure in ("verbrauch", "leistung verbrauch")):
+            cols.append({**base, "field": "load"})
+        else:
+            ignored.append(name)
+    # grid values exist twice (plant and Home Manager): the plant column wins, the other is
+    # only shown as ignored so nothing is counted twice
+    for options in grid.values():
+        options.sort(key=lambda x: (x[0], x[1]["col"]))
+        if options:
+            cols.append(options[0][1])
+            ignored.extend(o[1]["header"] for o in options[1:])
+    if not any(c["field"] == "pv" for c in cols) and any(c["field"] == "inverter" for c in cols):
+        cols.append({"col": None, "header": "Summe der Wechselrichter", "unit": "", "factor": 1.0, "energy": False, "field": "pv", "derived": True})
+    cols.sort(key=lambda c: (c["col"] is None, c["col"] or 0))
+    return cols, ignored
+
+
 class ImportError_(Exception):
     pass
 
@@ -88,6 +171,12 @@ def _factor(unit: str | None) -> tuple[float, bool]:
 
 def _parse_when(text: str) -> tuple[datetime | date | None, str]:
     t = text.strip().strip('"')
+    m24 = re.fullmatch(r"(\d{1,2}\.\d{1,2}\.\d{2,4})\s+24:00(?::00)?", t)
+    if m24:
+        # "dd.mm.yyyy 24:00" ends the day: midnight of the next day
+        day, kind = _parse_when(m24.group(1))
+        if kind == "d" and isinstance(day, date):
+            return datetime(day.year, day.month, day.day) + timedelta(days=1), "dt"
     for fmt, kind in (
         ("%d.%m.%Y %H:%M:%S", "dt"), ("%d.%m.%Y %H:%M", "dt"), ("%d.%m.%y %H:%M", "dt"),
         ("%Y-%m-%d %H:%M:%S", "dt"), ("%Y-%m-%dT%H:%M:%S", "dt"), ("%Y-%m-%d %H:%M", "dt"),
@@ -106,7 +195,7 @@ def _parse_when(text: str) -> tuple[datetime | date | None, str]:
     return None, ""
 
 
-def detect(content: bytes) -> dict[str, Any]:
+def detect(content: bytes, inverters: dict[str, str] | None = None) -> dict[str, Any]:
     text = content.decode("utf-8-sig", errors="replace")
     if text.count("�") > 5:
         text = content.decode("latin-1")
@@ -126,6 +215,26 @@ def detect(content: bytes) -> dict[str, Any]:
     header = rows[header_idx]
     data = [r for r in rows[header_idx + 1 :] if r and _parse_when(r[0])[1]]
     time_col = 1 if len(header) > 1 and data and _parse_when(data[0][1] if len(data[0]) > 1 else "")[1] == "time" else None
+    meta = {r[0].strip(): r[1].strip() for r in rows[:header_idx] if len(r) > 1 and r[0].strip()}
+    ennexos = None if time_col is not None else _ennexos_columns(header, meta.get("Name der Anlage") or None, inverters or {})
+    if ennexos is not None:
+        columns, ignored = ennexos
+        if not any(c["field"] != "inverter" for c in columns):
+            raise ImportError_("Keine bekannte Spalte erkannt (Leistung, Netzbezug, Einspeisung, Batterie …)")
+        first_kind = _parse_when(data[0][0])[1] if data else ""
+        return {
+            "delimiter": delim,
+            "header_row": header_idx,
+            "time_col": None,
+            "format": "ennexos",
+            "plant": meta.get("Name der Anlage"),
+            "kind": {"dt": "interval", "m": "month"}.get(first_kind, "day"),
+            "columns": columns,
+            "ignored": ignored,
+            "rows": len(data),
+            "sample": data[:5],
+            "_data": data,
+        }
     mapping: dict[int, dict[str, Any]] = {}
     used: set[str] = set()
     for col, name in enumerate(header):
@@ -163,7 +272,9 @@ def detect(content: bytes) -> dict[str, Any]:
         "header_row": header_idx,
         "time_col": time_col,
         "kind": kind,
+        "format": "generic",
         "columns": [{"col": c, **m} for c, m in sorted(mapping.items())],
+        "ignored": [],
         "rows": len(data),
         "sample": data[:5],
         "_data": data,
@@ -175,9 +286,12 @@ def _interval_minutes(stamps: list[datetime]) -> int:
     return int(diffs[len(diffs) // 2]) if diffs else 5
 
 
-def run_import(db: Database, content: bytes, filename: str, zone: ZoneInfo, commit: bool = True) -> dict[str, Any]:
+def run_import(
+    db: Database, content: bytes, filename: str, zone: ZoneInfo, commit: bool = True, inverters: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """inverters: configured inverter ids -> names, to file per-inverter columns under them."""
     sha = hashlib.sha256(content).hexdigest()
-    info = detect(content)
+    info = detect(content, inverters)
     data = info.pop("_data")
     existing = db.one("SELECT ts, filename FROM imports WHERE sha256=?", (sha,))
     info["already_imported"] = bool(existing)
@@ -194,12 +308,30 @@ def run_import(db: Database, content: bytes, filename: str, zone: ZoneInfo, comm
                 # "24:00" ends the day: midnight of the next day
                 when = datetime(when.year, when.month, when.day) + timedelta(hours=hour, minutes=minute)
         rec: dict[str, Any] = {"when": when}
+        avg: dict[str, list[float]] = {}
         for c in cols:
-            if c["col"] < len(r):
-                v = _num(r[c["col"]], german=info["delimiter"] == ";")
-                if v is not None:
-                    rec[c["field"]] = (v * c["factor"], c["energy"])
+            if c["col"] is None or c["col"] >= len(r):
+                continue
+            v = _num(r[c["col"]], german=info["delimiter"] == ";")
+            if v is None:
+                continue
+            v *= c["factor"]
+            fld = c["field"]
+            if fld == "inverter":
+                rec.setdefault("inverters", {})[c["device"]] = (v, c["energy"])
+            elif c.get("combine") == "sum" and fld in rec:
+                rec[fld] = (rec[fld][0] + v, c["energy"])
+            elif c.get("combine") == "avg":
+                avg.setdefault(fld, []).append(v)
+            else:
+                rec[fld] = (v, c["energy"])
+        for fld, vals in avg.items():
+            rec[fld] = (sum(vals) / len(vals), False)
+        if any(c.get("derived") and c["field"] == "pv" for c in cols) and rec.get("inverters"):
+            invs = list(rec["inverters"].values())
+            rec["pv"] = (sum(v for v, _ in invs), invs[0][1])
         records.append(rec)
+    info["inverters"] = sorted({c["device"] for c in cols if c["field"] == "inverter"})
     info["first"] = str(records[0]["when"]) if records else None
     info["last"] = str(records[-1]["when"]) if records else None
     if not commit or existing:
@@ -261,6 +393,7 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
     hours = minutes / 60
     buckets: dict[int, dict[str, float]] = {}
     socs: dict[int, float] = {}
+    inverter_buckets: dict[int, dict[str, float]] = {}
     previous: int | None = None
     used = 0
     for rec in records:
@@ -281,6 +414,7 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
         if "load" not in energies and "pv" in energies:
             energies["load"] = max(0.0, energies.get("pv", 0) + energies.get("import", 0) + energies.get("bat_discharge", 0) - energies.get("export", 0) - energies.get("bat_charge", 0))
         energies.pop("self", None)
+        inv_e = {dev: (v if is_energy else v * hours) for dev, (v, is_energy) in rec.get("inverters", {}).items()}
         used += 1
         # spread over the five-minute buckets it covers (intervals shorter than five minutes
         # are summed into their bucket)
@@ -290,6 +424,9 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
             acc = buckets.setdefault(ts, {})
             for fld, v in energies.items():
                 acc[fld] = acc.get(fld, 0.0) + v / parts
+            inv_acc = inverter_buckets.setdefault(ts, {})
+            for dev, v in inv_e.items():
+                inv_acc[dev] = inv_acc.get(dev, 0.0) + v / parts
             if "soc" in rec:
                 socs[ts] = rec["soc"][0]
     days: set[str] = set()
@@ -305,7 +442,8 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
                 row["soc"] = socs[ts]
             ev_pv, ev_bat = split_ev(row.get("pv_wh", 0), row.get("load_wh", 0), row.get("ev_wh", 0), row.get("bat_discharge_wh", 0))
             row["ev_pv_wh"], row["ev_bat_wh"] = round(ev_pv, 2), round(ev_bat, 2)
-            write_sample(db, row)
+            invs = {dev: (round(v, 2), round(v / (BUCKET / 3600), 1)) for dev, v in inverter_buckets.get(ts, {}).items()}
+            write_sample(db, row, invs)
             days.add(local_day(ts, zone))
         for day in days:
             refresh_day(db, day, zone)

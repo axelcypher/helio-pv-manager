@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks'
+import { useEffect, useState } from 'preact/hooks'
 import { useApi } from '../api'
 import { Segmented } from './ui'
 import { dateLong, monthLong, todayIso, shiftDay, shiftMonth } from '../format'
@@ -11,6 +11,15 @@ export function usePeriod(params, initial = 'day') {
   const [day, setDay] = useState(params?.get('d') || todayIso())
   const [month, setMonth] = useState(params?.get('m') || todayIso().slice(0, 7))
   const [year, setYear] = useState(Number(params?.get('y') || todayIso().slice(0, 4)))
+  // a deep link opened while the page is already shown (e.g. #/verlauf?p=month&m=2025-09)
+  const query = params ? params.toString() : ''
+  useEffect(() => {
+    if (!params) return
+    if (params.get('d')) setDay(params.get('d'))
+    if (params.get('m')) setMonth(params.get('m'))
+    if (params.get('y')) setYear(Number(params.get('y')))
+    if (params.get('p')) setPeriod(params.get('p'))
+  }, [query])
   const [bounds] = useApi('/api/history/bounds')
   const first = bounds?.first || null
   const key = period === 'day' ? day : period === 'month' ? month : period === 'year' ? String(year) : 'total'

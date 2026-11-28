@@ -120,9 +120,9 @@ class Notifier:
                 await channel.send(subject, text)
                 results[channel.name] = "ok"
             except Exception as exc:
-                text = _safe_error(exc)
-                log.warning("Benachrichtigung über %s fehlgeschlagen: %s", channel.name, text)
-                results[channel.name] = f"Fehler: {text}"
+                err = _safe_error(exc)
+                log.warning("Benachrichtigung über %s fehlgeschlagen: %s", channel.name, err)
+                results[channel.name] = f"Fehler: {err}"
         return results
 
 

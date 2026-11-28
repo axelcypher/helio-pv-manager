@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'preact/hooks'
 import { pct } from '../format'
 
 export function Card({ title, actions, children, class: cls = '', subtitle }) {
@@ -97,4 +98,23 @@ export function Empty({ children }) {
 
 export function Notice({ kind = 'info', children }) {
   return <div class={`notice ${kind}`}>{children}</div>
+}
+
+// number field that takes "32,5" and "32.5" alike (type=number drops the comma in some
+// browsers); onValue gets a number, empty or invalid input is not passed on
+export function DecimalInput({ value, onValue, onCommit, min, max, ...rest }) {
+  const show = (v) => (v === null || v === undefined || v === '' ? '' : String(v).replace('.', ','))
+  const [text, setText] = useState(show(value))
+  useEffect(() => { setText(show(value)) }, [value])
+  const parse = (t) => {
+    const v = Number(String(t).trim().replace(/\s/g, '').replace(',', '.'))
+    return t.trim() === '' || Number.isNaN(v) ? null : v
+  }
+  const bad = (v) => v === null || (min !== undefined && v < min) || (max !== undefined && v > max)
+  return (
+    <input type="text" inputmode="decimal" autocomplete="off" {...rest} value={text}
+      aria-invalid={bad(parse(text)) ? 'true' : undefined}
+      onInput={(e) => { const t = e.currentTarget.value; setText(t); const v = parse(t); if (!bad(v) && onValue) onValue(v) }}
+      onChange={(e) => { const v = parse(e.currentTarget.value); if (bad(v)) setText(show(value)); else if (onCommit) onCommit(v) }} />
+  )
 }

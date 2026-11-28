@@ -34,7 +34,7 @@ def main() -> None:
             port=int(os.environ.get("PORT", "8080")),
             proxy_headers=config.trust_proxy_headers,
             # only Traefik reaches the container (no host port); narrow it with the variable
-            forwarded_allow_ips=os.environ.get("FORWARDED_ALLOW_IPS", "*") if config.trust_proxy_headers else None,
+            forwarded_allow_ips=os.environ.get("FORWARDED_ALLOW_IPS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1") if config.trust_proxy_headers else None,
             log_level=os.environ.get("LOG_LEVEL", "info").lower(),
             access_log=False,
             timeout_graceful_shutdown=5,

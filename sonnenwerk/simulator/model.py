@@ -17,7 +17,9 @@ LON = 10.0
 TZ = ZoneInfo("Europe/Berlin")
 
 # (name, kWp, AC limit W)
-ARRAYS = {"sb30": (3.4, 3000.0), "sb40": (4.6, 4000.0)}
+# kWp and AC limit per generator: the two Sunny Boys and the PV inputs of the Sunny
+# Tripower 8.0 SE (hybrid with the battery)
+ARRAYS = {"sb30": (3.4, 3000.0), "sb40": (4.6, 4000.0), "stp80": (8.8, 8000.0)}
 
 
 def sun_elevation(ts: float) -> float:
@@ -108,7 +110,8 @@ class Car:
         rng = _day_rng(ts, "car")
         weekday = local.weekday() < 5
         drives = rng.random() < (0.6 if weekday else 0.4)
-        arrive = rng.uniform(15.5, 19.0) if weekday else rng.uniform(11.0, 16.0)
+        # some days home by lunch (part time, errands), so summer surplus reaches the car
+        arrive = rng.uniform(12.0, 19.0) if weekday else rng.uniform(10.0, 16.0)
         return drives, arrive
 
     def schedule(self, ts: float) -> None:
@@ -140,15 +143,15 @@ class Wallbox:
     power_w: float = 0.0
     timed_out: bool = False
     # what the charger does after the communication timeout: "fallback" returns to
-    # fallback_a, "keep" keeps the last written limit (ABB documents neither; both are
-    # simulated so the controller is tested against the unfavourable case too)
+    # fallback_a, "keep" keeps the last written limit, "zero" pauses (0 A). ABB documents
+    # none of them, so the controller is tested against all three
     timeout_behaviour: str = field(default_factory=lambda: os.environ.get("SONNENWERK_SIM_WALLBOX_TIMEOUT", "fallback"))
 
     def effective_limit(self, now: float) -> float:
         if self.last_comm and now - self.last_comm > self.comm_timeout_s and self.timeout_behaviour != "keep":
-            # Assumption (to verify on the real charger): after the timeout the charger
-            # returns to its configured current, i.e. charges as it did before the app.
             self.timed_out = True
+            if self.timeout_behaviour == "zero":
+                return 0.0
             return min(self.fallback_a, self.hw_max_a)
         self.timed_out = False
         return min(self.limit_a, self.hw_max_a)
@@ -156,9 +159,9 @@ class Wallbox:
 
 @dataclass
 class Battery:
-    capacity_wh: float = 7700.0
+    capacity_wh: float = 10000.0  # Batterie
     soc: float = 45.0
-    max_w: float = 3700.0
+    max_w: float = 5000.0
     min_soc: float = 5.0
     efficiency: float = 0.95
     hold: bool = False  # external setpoint 0 W (SMA 40151=802, 40149=0)
@@ -186,13 +189,14 @@ class Site:
         default_factory=lambda: {
             "sb30": 9_850_000.0,
             "sb40": 13_120_000.0,
+            "stp80": 120_000.0,
             "import": 6_430_000.0,
             "export": 11_270_000.0,
             "bat_charge": 3_910_000.0,
             "bat_discharge": 3_520_000.0,
         }
     )
-    day_yield: dict[str, float] = field(default_factory=lambda: {"sb30": 0.0, "sb40": 0.0})
+    day_yield: dict[str, float] = field(default_factory=lambda: {a: 0.0 for a in ARRAYS})
     day: str = ""
     now: dict[str, float] = field(default_factory=dict)
 
@@ -200,7 +204,7 @@ class Site:
         today = datetime.fromtimestamp(ts, TZ).date().isoformat()
         if today != self.day:
             self.day = today
-            self.day_yield = {"sb30": 0.0, "sb40": 0.0}
+            self.day_yield = {a: 0.0 for a in ARRAYS}
         pv = {a: pv_power(ts, a) for a in ARRAYS}
         house = house_load(ts)
         self.car.schedule(ts)
@@ -229,8 +233,8 @@ class Site:
         self.totals["bat_charge"] += charge * dt / 3600
         self.totals["bat_discharge"] += discharge * dt / 3600
         self.now = {
-            "sb30": pv["sb30"],
-            "sb40": pv["sb40"],
+            **pv,
+            "pv": pv_total,
             "house": house,
             "ev": ev,
             "charge": charge,

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks'
 import { api, useApi } from '../api'
-import { Card, Stat, Toggle, Field, Notice } from '../components/ui'
+import { Card, Stat, Toggle, Field, Notice, DecimalInput } from '../components/ui'
 import { power, kwh, num, eur, dateTime, duration } from '../format'
 
 const MODE_INFO = {
@@ -34,12 +34,7 @@ export function Charging({ live }) {
     }
   }
   // number fields: an emptied field is not saved as 0
-  const saveNum = (key) => (e) => {
-    const raw = e.currentTarget.value
-    const v = Number(raw)
-    if (raw === '' || Number.isNaN(v)) { e.currentTarget.value = s[key]; return }
-    save({ [key]: v })
-  }
+  const saveNum = (key) => (v) => save({ [key]: v })
 
   if (!s) return error ? <Notice kind="error">{error}</Notice> : <div class="skeleton" style={{ height: 400 }} />
   const perAmp = s.voltage * s.phases
@@ -53,12 +48,12 @@ export function Charging({ live }) {
         <div class="stat-grid wide">
           <Stat big label="Ladeleistung" value={power(wb?.power_w)} sub={wb ? `${wb.current_a.map((a) => num(a, 1)).join(' / ')} A` : ''} />
           <Stat big label="Diese Sitzung" value={kwh(wb?.session_wh)} sub={data?.session ? `${num(data.session.energy_wh ? ((data.session.pv_wh + data.session.bat_wh) / data.session.energy_wh) * 100 : 0)} % aus PV/Batterie` : ''} />
-          <Stat big label="Vorgabe" value={ctl?.target_a != null ? (ctl.target_a >= 6 ? `${num(ctl.target_a)} A` : 'Pause') : '–'} sub={wb ? `Wallbox meldet ${num(wb.current_limit_a, 1)} A` : ''} />
+          <Stat big label="Vorgabe" value={ctl?.phase === 'test' ? 'Test läuft' : ctl?.target_a != null ? (ctl.target_a >= 6 ? `${num(ctl.target_a)} A` : 'Pause') : '–'} sub={wb ? `Wallbox nutzt ${num(wb.current_limit_a, 1)} A` : ''} />
           <Stat big label="Verfügbar fürs Auto" value={power(ctl?.available_w)} sub={`Start ab ${power(s.min_a * perAmp)}`} />
         </div>
-        {ctl?.fallback_detected && <Notice kind="warn">Die Wallbox folgt der Vorgabe nicht (Rückfallbetrieb?).</Notice>}
-        {ctl?.storage_hold && <Notice>Die Batterie ist gerade gesperrt, damit sie nicht ins Auto entlädt.</Notice>}
-        {ctl?.storage_error && <Notice kind="warn">Batteriespeicher nicht ansprechbar: {ctl.storage_error}. Die App versucht es weiter.</Notice>}
+        {ctl?.fallback_detected && <Notice kind="warn">Die Wallbox lädt gerade nach ihrer eigenen Einstellung (Rückfallbetrieb) und folgt der App nicht. Das ist sicher: das Auto lädt wie ohne Sonnenwerk.</Notice>}
+        {ctl?.storage_hold && !ctl?.storage_error && <Notice>Die Batterie ist gerade gesperrt, damit sie nicht ins Auto entlädt.</Notice>}
+        {ctl?.storage_error && <Notice kind="warn">{ctl.storage_error}. Die App versucht es weiter.</Notice>}
         {!data?.control_enabled && <Notice kind="warn">Die Ladesteuerung ist abgeschaltet, Sonnenwerk zeigt nur an. Die Wallbox lädt wie ohne App.</Notice>}
         {data?.control_enabled && !s.fallback_verified && (
           <Notice kind="warn">Sicherheitsmodus: Solange nicht geprüft ist, dass die Wallbox ohne Sonnenwerk von selbst weiterlädt, pausiert die App das Auto nie, sondern lädt mindestens langsam. „Aus“ ist bis dahin gesperrt. Prüfen unter „Für Fachleute → Tests an der Wallbox → Rückfallverhalten testen“.</Notice>
@@ -91,7 +86,7 @@ export function Charging({ live }) {
             onChange={(e) => save({ battery_priority_soc: Number(e.currentTarget.value) })} />
         </Field>
         <Toggle checked={s.storage_control} onChange={(v) => save({ storage_control: v })} label="Batterie aktiv sperren, wenn sie nicht ins Auto entladen darf" />
-        <div class="muted small">Schreibt dafür die externe Leistungsvorgabe des Sunny Boy Storage (40151/40149). Am echten Gerät erst nach einem Test einschalten.</div>
+        <div class="muted small">Am echten Gerät erst nach einem kurzen Test einschalten.</div>
       </Card>
 
       <Card title="Ladestrom">
@@ -104,23 +99,27 @@ export function Charging({ live }) {
               <option value="1">1-phasig</option><option value="3">3-phasig</option>
             </select>
           </Field>
-          <Field label="Mindeststrom (A)" hint="6 bis 32"><input type="number" min="6" max="32" value={s.min_a} onChange={saveNum('min_a')} /></Field>
-          <Field label="Höchststrom (A)" hint="6 bis 32"><input type="number" min="6" max="32" value={s.max_a} onChange={saveNum('max_a')} /></Field>
-          <Field label="Wartezeit vor dem Start (s)" hint="gegen kurze Sonnenlücken"><input type="number" min="0" max="3600" value={s.start_delay_s} onChange={saveNum('start_delay_s')} /></Field>
-          <Field label="Wartezeit vor der Pause (s)" hint="gegen kurze Wolken"><input type="number" min="0" max="3600" value={s.stop_delay_s} onChange={saveNum('stop_delay_s')} /></Field>
+          <Field label="Mindeststrom (A)" hint="6 bis 32"><DecimalInput min={6} max={32} value={s.min_a} onCommit={saveNum('min_a')} /></Field>
+          <Field label="Höchststrom (A)" hint="6 bis 32"><DecimalInput min={6} max={32} value={s.max_a} onCommit={saveNum('max_a')} /></Field>
+          <Field label="Wartezeit vor dem Start (s)" hint="gegen kurze Sonnenlücken"><DecimalInput min={0} max={3600} value={s.start_delay_s} onCommit={saveNum('start_delay_s')} /></Field>
+          <Field label="Wartezeit vor der Pause (s)" hint="gegen kurze Wolken"><DecimalInput min={0} max={3600} value={s.stop_delay_s} onCommit={saveNum('stop_delay_s')} /></Field>
         </div>
         </details>
       </Card>
 
       <Card title="Ausfallsicherheit" class="span-2">
         <p class="muted">Fällt Sonnenwerk aus, lädt die Wallbox weiter wie bisher. {s.fallback_verified ? 'Der Rückfalltest ist bestanden.' : 'Der Rückfalltest steht noch aus, deshalb pausiert die App nie.'}</p>
+        <ul class="checks small">
+          <li class={s.timeout_safe === true ? 'ok' : s.timeout_safe === false ? 'bad' : ''}>Lädt nach einem Verbindungsabbruch weiter: {s.timeout_safe === true ? 'ja' : s.timeout_safe === false ? 'nein, deshalb wartet die Wallbox so lange wie möglich auf die App' : 'noch nicht geprüft'}</li>
+          <li class={s.fallback_verified ? 'ok' : ''}>Lädt aus einer Pause von selbst wieder: {s.fallback_verified ? 'ja' : 'noch nicht bestätigt'}</li>
+        </ul>
         <details class="expert">
           <summary>Für Fachleute</summary>
           <p class="muted small">Die App stoppt nie eine Ladesitzung, sie pausiert nur mit einer Stromgrenze unter 6 A (und das erst nach bestandenem Rückfalltest). Ohne Auto und bei jedem Beenden schreibt sie den Rückfallstrom. Sie setzt den Kommunikations-Timeout der Wallbox und schreibt die Vorgabe regelmäßig neu.</p>
           <div class="form-grid">
-            <Field label="Rückfallstrom (A)" hint="Was die Wallbox ohne App nutzt, 6 bis 32"><input type="number" min="6" max="32" value={s.fallback_a} onChange={saveNum('fallback_a')} /></Field>
-            <Field label="Kommunikations-Timeout (s)" hint="10 bis 65535"><input type="number" min="10" max="65535" value={s.comm_timeout_s} onChange={saveNum('comm_timeout_s')} /></Field>
-            <Field label="Vorgabe erneuern alle (s)" hint="höchstens der halbe Timeout"><input type="number" min="5" max="600" value={s.heartbeat_s} onChange={saveNum('heartbeat_s')} /></Field>
+            <Field label="Rückfallstrom (A)" hint="Was die Wallbox ohne App nutzt, 6 bis 32"><DecimalInput min={6} max={32} value={s.fallback_a} onCommit={saveNum('fallback_a')} /></Field>
+            <Field label="Kommunikations-Timeout (s)" hint="10 bis 65535"><DecimalInput min={10} max={65535} value={s.comm_timeout_s} onCommit={saveNum('comm_timeout_s')} /></Field>
+            <Field label="Vorgabe erneuern alle (s)" hint="höchstens der halbe Timeout"><DecimalInput min={5} max={600} value={s.heartbeat_s} onCommit={saveNum('heartbeat_s')} /></Field>
           </div>
           <Tests data={data} reload={reload} />
         </details>
@@ -170,10 +169,10 @@ function Tests({ data, reload }) {
   return (
     <details class="tests">
       <summary>Tests an der Wallbox (kurz, mit Rückstellung)</summary>
-      <p class="muted small">Für die Inbetriebnahme an den echten Geräten: Jeder Test liest vorher den Zustand, schreibt kurz und stellt danach den vorherigen Stand wieder her. Der Rückfalltest pausiert das Auto kurz, schweigt bis zum Timeout und prüft, ob die Wallbox von selbst wieder lädt.</p>
+      <p class="muted small">Für die Inbetriebnahme an den echten Geräten: Jeder Test liest vorher den Zustand, schreibt kurz und stellt danach den vorherigen Stand wieder her. Der Rückfalltest schweigt zweimal bis zum Timeout: einmal während das Auto langsam lädt (lädt es danach weiter?) und einmal aus einer kurzen Pause (lädt es danach von selbst wieder?).</p>
       <div class="form-grid">
-        <Field label="Teststrom (A)"><input type="number" min="0" max="32" value={amps} onInput={(e) => setAmps(Number(e.currentTarget.value))} /></Field>
-        <Field label="Dauer (s)"><input type="number" min="10" max="600" value={dur} onInput={(e) => setDur(Number(e.currentTarget.value))} /></Field>
+        <Field label="Teststrom (A)"><DecimalInput min={0} max={data?.settings?.max_a || 16} value={amps} onValue={setAmps} /></Field>
+        <Field label="Dauer (s)"><DecimalInput min={10} max={600} value={dur} onValue={setDur} /></Field>
       </div>
       <div class="btn-row">
         <button class="btn" disabled={!!running} onClick={() => start('current')}>Stromgrenze testen</button>
@@ -182,7 +181,7 @@ function Tests({ data, reload }) {
       {err && <Notice kind="error">{err}</Notice>}
       {[running, ...(data?.tests || [])].filter(Boolean).slice(0, 3).map((t) => (
         <div class="test-log">
-          <b>{t.kind === 'fallback' ? 'Rückfalltest' : `Stromtest ${num(t.amps, 1)} A`}</b> {t.result ? `– ${t.result}` : `– läuft … (${t.kind === 'fallback' ? 'etwa 1 bis 2 Minuten' : `${t.duration} s`})`}
+          <b>{t.kind === 'fallback' ? 'Rückfalltest' : `Stromtest ${num(t.amps, 1)} A`}</b> {t.result ? `– ${t.result}` : `– läuft … (${t.kind === 'fallback' ? `etwa ${Math.ceil((2 * (Math.min(60, data?.settings?.comm_timeout_s || 60) + 25)) / 60)} Minuten` : `${t.duration} s`})`}
           <ul>{t.log.map((l) => <li><span class="muted">{new Date(l.ts * 1000).toLocaleTimeString('de-DE')}</span> {l.text}</li>)}</ul>
         </div>
       ))}

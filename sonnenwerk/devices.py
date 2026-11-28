@@ -1,4 +1,5 @@
-"""Device drivers: SMA Sunny Boy, SMA Sunny Boy Storage (with grid values), ABB Terra AC.
+"""Device drivers: SMA Sunny Boy, SMA Sunny Tripower Smart Energy (hybrid), SMA Sunny Boy
+Storage (with grid values), ABB Terra AC.
 
 SMA registers from the SMA Modbus documentation (unit ID 3; the Sunny Boys at the site
 answer FC 4, input registers, which is the default here; FC 3 reads the same values):
@@ -14,7 +15,10 @@ Storage:
   30845 U32 Ladezustand %           30849 S32 Batterietemperatur 0.1 °C
   30851 U32 Batteriespannung 0.01 V 30843 S32 Batteriestrom mA
   31393 U32 Ladeleistung W          31395 U32 Entladeleistung W
-  31397 U64 Ladung gesamt Wh        31401 U64 Entladung gesamt Wh
+  31397 U64 Ladung gesamt Wh        31401 U64 Entladung gesamt Wh  (fehlen beim STP SE)
+  30955 U32 Batteriestatus (2291 Standby, 2292 Laden, 2293 Entladen)
+Hybrid (Sunny Tripower Smart Energy): Storage-Register plus 30773/30961 PV-DC-Leistung,
+  30775 AC-Leistung inkl. Batterie, 30529/30535 Ertrag, 31253 Netzspannung L1
   30865 S32 Netzbezug W             30867 S32 Netzeinspeisung W   (vom Sunny Home Manager)
   30581 U32 Netzbezug gesamt Wh     30583 U32 Einspeisung gesamt Wh
 
@@ -39,10 +43,11 @@ import logging
 import socket
 import struct
 
-from .modbus import ModbusDevice, decode, encode_u32
+from .modbus import ModbusDevice, ModbusExceptionResponse, decode, encode_u32
 
 log = logging.getLogger(__name__)
 
+BATTERY_STATUS = {2291: "Standby", 2292: "Lädt", 2293: "Entlädt", 303: "Aus"}
 SMA_STATUS = {35: "Fehler", 303: "Aus", 307: "Ok", 455: "Warnung", 16777213: "Nicht verfügbar"}
 ABB_STATES = {
     0: ("A", "Kein Fahrzeug"),
@@ -111,6 +116,13 @@ class Driver:
     async def _get(self, address: int, kind: str) -> int | None:
         size = {"U16": 1, "S16": 1, "U32": 2, "S32": 2, "U64": 4}[kind]
         return decode(await self.conn.read(address, size), kind)
+
+    async def _opt(self, address: int, kind: str) -> int | None:
+        """A register the model may not have: an exception answer reads as missing."""
+        try:
+            return await self._get(address, kind)
+        except ModbusExceptionResponse:
+            return None
 
     async def poll(self) -> dict[str, Any]:
         raise NotImplementedError
@@ -191,16 +203,50 @@ class SmaStorage(SmaDriver):
             "soc": await g(30845, "U32"),
             "charge_w": await g(31393, "U32") or 0,
             "discharge_w": await g(31395, "U32") or 0,
-            "charge_total_wh": await g(31397, "U64"),
-            "discharge_total_wh": await g(31401, "U64"),
+            # missing on the Sunny Tripower Smart Energy (exception 02): the app integrates
+            "charge_total_wh": await self._opt(31397, "U64"),
+            "discharge_total_wh": await self._opt(31401, "U64"),
+            "battery_status_code": await self._opt(30955, "U32"),
             "battery_voltage_v": _scale(await g(30851, "U32"), 0.01),
             "battery_current_a": _scale(await g(30843, "S32"), 0.001),
             "battery_temperature_c": _scale(await g(30849, "S32"), 0.1),
             "status_code": status,
             "status": SMA_STATUS.get(status or 0, str(status)),
         }
+        values["battery_status"] = BATTERY_STATUS.get(values["battery_status_code"] or 0)
         # grid values measured by the Sunny Home Manager, relayed by the storage inverter
         values.update(await self._grid())
+        return values
+
+
+class SmaHybrid(SmaStorage):
+    """Sunny Tripower Smart Energy: PV inputs and a battery in one inverter (
+    STP 8.0 SE at .12 with a battery). Generation is
+    the DC power of both PV inputs; the AC power 30775 includes the battery and is used
+    for the house balance."""
+
+    kind = "sma_hybrid"
+
+    async def poll(self) -> dict[str, Any]:
+        values = await super().poll()
+        g = self._get
+        dc_a = await g(30773, "S32")
+        dc_b = await g(30961, "S32")
+        ac = await g(30775, "S32")
+        values.update(
+            {
+                "power_w": max(0, dc_a or 0) + max(0, dc_b or 0),
+                "ac_power_w": ac or 0,  # NaN reads as None at night
+                "total_wh": await g(30529, "U32"),
+                "day_wh": await g(30535, "U32"),
+                "dc_power_a_w": max(0, dc_a or 0),
+                "dc_power_b_w": max(0, dc_b or 0),
+                "dc_voltage_a_v": _scale(await g(30771, "S32"), 0.01),
+                "dc_voltage_b_v": _scale(await g(30959, "S32"), 0.01),
+                "grid_voltage_v": _scale(await self._opt(31253, "U32"), 0.01),
+                "frequency_hz": _scale(await g(30803, "U32"), 0.01),
+            }
+        )
         return values
 
 
@@ -372,9 +418,10 @@ class SmaEnergyMeter(Driver):
             self._transport = None
 
 
-DRIVERS = {cls.kind: cls for cls in (SmaInverter, SmaStorage, AbbTerraAC, SmaEnergyMeter)}
+DRIVERS = {cls.kind: cls for cls in (SmaInverter, SmaHybrid, SmaStorage, AbbTerraAC, SmaEnergyMeter)}
 DRIVER_LABELS = {
     "sma_inverter": "SMA Wechselrichter",
+    "sma_hybrid": "SMA Hybrid-Wechselrichter (PV und Batterie)",
     "sma_storage": "SMA Batteriewechselrichter",
     "sma_energy_meter": "SMA Home Manager / Energy Meter (Speedwire)",
     "abb_terra_ac": "ABB Terra AC Wallbox",

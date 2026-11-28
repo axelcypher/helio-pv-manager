@@ -8,7 +8,7 @@ CONF = {
     "bat_max_charge_w": 3700, "bat_max_discharge_w": 3700,
     "start_delay_s": 120, "stop_delay_s": 300, "fallback_a": 16,
     "comm_timeout_s": 120, "heartbeat_s": 30, "storage_control": False,
-    "fallback_verified": True,
+    "fallback_verified": True, "timeout_safe": True,
 }
 
 
@@ -148,8 +148,12 @@ class FakeConn:
 class FakeStorage:
     writes_allowed = True
 
-    def __init__(self):
+    def __init__(self, host="10.0.0.1"):
         self.conn = FakeConn()
+        self.conf = {"host": host, "port": 502, "unit": 3}
+
+    def close(self):
+        pass
 
 
 def _storage_snap(**kw):
@@ -200,5 +204,74 @@ def test_storage_error_does_not_rewrite_wallbox_timeout():
         for t in range(5):
             await ctl.tick(_storage_snap(wallbox={"plugged": True, "current_limit_a": 16, "comm_timeout_s": 120}), now=t)
         assert len(calls) == 1 and ctl.state.phase == "charging"
+
+    asyncio.run(main())
+
+
+def test_longest_timeout_until_timeout_proven_safe():
+    async def main():
+        for safe, expected in ((None, 65535), (False, 65535), (True, 120)):
+            conf = {**CONF, "timeout_safe": safe}
+            ctl = ChargeController(lambda: conf)
+            ctl.wallbox = FakeWallbox()
+            await ctl.tick(snap(0, 500, wallbox={"plugged": False, "current_limit_a": 16}), now=1)
+            assert ctl.wallbox.timeout == expected
+
+    asyncio.run(main())
+
+
+def test_safety_mode_explains_slow_charging():
+    async def main():
+        conf = {**CONF, "fallback_verified": False}
+        ctl = ChargeController(lambda: conf)
+        ctl.wallbox = FakeWallbox()
+        await ctl.tick(snap(0, 500, wallbox={"plugged": True, "current_limit_a": 6}), now=1)
+        assert ctl.wallbox.writes[-1] == 6 and ctl.state.pause_blocked
+        assert "Sicherheitsmodus" in ctl.state.reason
+
+    asyncio.run(main())
+
+
+def test_battery_hold_is_renewed_and_reported_when_ineffective():
+    async def main():
+        conf = {**CONF, "storage_control": True, "mode": "now"}
+        events = []
+
+        async def emit(*a, **k):
+            events.append(a)
+
+        ctl = ChargeController(lambda: conf, emit)
+        ctl.wallbox, ctl.storage = FakeWallbox(), FakeStorage()
+        s = _storage_snap(storage={"soc": 90, "discharge_w": 3000}, bat_discharge_w=3000)
+        await ctl.tick(s, now=0)
+        holds = lambda: sum(1 for w in ctl.storage.conn.writes if w == (40151, [0, 802]))  # noqa: E731
+        assert holds() == 1
+        # the battery keeps discharging (e.g. the device restarted and forgot the setpoint)
+        for t in range(5, 100, 5):
+            await ctl.tick(s, now=t)
+        assert holds() > 2
+        assert ctl.state.storage_error and "wirkt nicht" in ctl.state.storage_error
+        assert any(e[1] == "storage" for e in events)
+        # without discharge: renewed only every minute, error cleared
+        quiet = _storage_snap(storage={"soc": 90, "discharge_w": 0})
+        n = holds()
+        for t in range(100, 160, 5):
+            await ctl.tick(quiet, now=t)
+        assert holds() <= n + 1 and ctl.state.storage_error is None
+
+    asyncio.run(main())
+
+
+def test_hold_from_other_device_is_not_released_on_this_one():
+    from sonnenwerk.db import Database
+
+    async def main():
+        db = Database(":memory:")
+        db.execute("INSERT INTO meta (key, value) VALUES ('storage_hold', '127.0.0.1:1504/3')")
+        conf = {**CONF, "storage_control": True}
+        ctl = ChargeController(lambda: conf, db=db)
+        ctl.wallbox, ctl.storage = FakeWallbox(), FakeStorage(host="192.0.2.12")
+        await ctl.tick(_storage_snap(ev_w=0), now=1)
+        assert ctl.storage.conn.writes == [] and not ctl.state.storage_hold
 
     asyncio.run(main())

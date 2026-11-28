@@ -33,9 +33,10 @@ class Config:
     # are tagged source='sim', so they can be purged once the real devices are connected
     simulation: bool = field(default_factory=lambda: _bool("SONNENWERK_SIMULATION", False))
     simulator_host: str = field(default_factory=lambda: os.environ.get("SONNENWERK_SIMULATOR_HOST", "127.0.0.1"))
+    simulator_port: int = field(default_factory=lambda: int(os.environ.get("SONNENWERK_SIMULATOR_PORT", "1502") or 1502))
     # seed this many days of simulated history into an empty database (simulation only)
     sim_seed_days: int = field(default_factory=lambda: _int("SONNENWERK_SIM_SEED_DAYS", 0))
-    poll_interval: float = field(default_factory=lambda: float(os.environ.get("SONNENWERK_POLL_INTERVAL", "5") or 5))
+    poll_interval: float = field(default_factory=lambda: min(30.0, max(1.0, float(os.environ.get("SONNENWERK_POLL_INTERVAL", "5") or 5))))
     secret_key: str = field(default_factory=lambda: os.environ.get("SECRET_KEY", ""))
     trust_proxy_headers: bool = field(default_factory=lambda: _bool("TRUST_PROXY_HEADERS", False))
     # auth: "none" (local, default) or "oidc" (authentik)

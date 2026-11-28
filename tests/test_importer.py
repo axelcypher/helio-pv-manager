@@ -1,3 +1,4 @@
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -105,3 +106,51 @@ def test_month_import_does_not_double_count_days():
     assert june == pytest.approx(80500)  # only the two imported days, month total skipped
     july = db.one("SELECT pv_wh, source FROM daily WHERE day='2026-07-01'")
     assert july["pv_wh"] == 950000 and july["source"] == "import_month"
+
+
+FIXTURE = Path(__file__).parent / "fixtures" / "ennexos_analyse_pro_woche.csv"
+INVERTERS = {"sb30": "Sunny Boy 3.0", "sb40": "Sunny Boy 4.0", "stp80": "Sunny Tripower 8.0 SE"}
+
+
+def test_ennexos_analyse_pro_week():
+    """Sunny Portal (ennexOS) "Analyse Pro" week export: "<measure> [kW] / <device>" columns,
+    plant and Home Manager grid values twice, per-inverter power, battery at the hybrid."""
+    db = Database(":memory:")
+    content = FIXTURE.read_bytes()
+    info = run_import(db, content, FIXTURE.name, TZ, commit=False, inverters=INVERTERS)
+    assert info["format"] == "ennexos" and info["kind"] == "interval" and info["plant"] == "Musteranlage"
+    fields = {c["field"]: c for c in info["columns"]}
+    assert fields["pv"]["header"] == "Leistung [kW] / Musteranlage"
+    assert fields["import"]["header"].endswith("/ Musteranlage") and fields["export"]["header"].endswith("/ Musteranlage")
+    assert {"bat_charge", "bat_discharge", "soc"} <= set(fields)
+    assert info["inverters"] == ["sb30", "sb40", "stp80"]
+    assert any("Home Manager" in h for h in info["ignored"])  # grid values not counted twice
+    info = run_import(db, content, FIXTURE.name, TZ, inverters=INVERTERS)
+    assert info["written"] == info["rows"]
+    day = db.one("SELECT * FROM daily WHERE day='2026-11-18'")
+    raw = [r.split(";") for r in content.decode("utf-8-sig").splitlines() if r.startswith('"18.11.2026') and not r.startswith('"18.11.2026 00:00')]
+    raw += [r.split(";") for r in content.decode("utf-8-sig").splitlines() if r.startswith('"19.11.2026 00:00')]
+    kw = lambda row, i: float(row[i].strip('"').replace(",", "."))  # noqa: E731
+    assert day["pv_wh"] == pytest.approx(sum(kw(r, 1) for r in raw) * 250, abs=1)
+    assert day["import_wh"] == pytest.approx(sum(kw(r, 2) for r in raw) * 250, abs=1)
+    assert day["bat_discharge_wh"] == pytest.approx(sum(kw(r, 10) for r in raw) * 250, abs=1)
+    assert day["source"] == "import" and day["soc_max"] > day["soc_min"]
+    inv = {r["device"]: r["energy_wh"] for r in db.query("SELECT device, energy_wh FROM inverter_daily WHERE day='2026-11-18'")}
+    assert set(inv) == {"sb30", "sb40", "stp80"}
+    assert sum(inv.values()) == pytest.approx(day["pv_wh"], rel=0.02)
+    # a later export of an overlapping week (another file) replaces, never adds
+    again = run_import(db, content.replace(b"Export Datum", b"Export-Datum"), "neu.csv", TZ, inverters=INVERTERS)
+    assert again["written"] == info["written"]
+    assert db.one("SELECT pv_wh FROM daily WHERE day='2026-11-18'")["pv_wh"] == pytest.approx(day["pv_wh"])
+
+
+def test_unknown_inverter_gets_a_stable_id():
+    info = run_import(Database(":memory:"), FIXTURE.read_bytes(), "x.csv", TZ, commit=False, inverters={})
+    assert info["inverters"] == ["sb30", "sb40", "stp80"]
+
+
+def test_midnight_as_24_00_in_one_column():
+    csv = "Zeit;PV-Erzeugung [kW]\n01.06.2026 23:55;1,2\n01.06.2026 24:00;1,2\n".encode()
+    db = Database(":memory:")
+    info = run_import(db, csv, "x.csv", TZ)
+    assert info["last"] == "2026-06-02 00:00:00"

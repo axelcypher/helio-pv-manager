@@ -72,9 +72,9 @@ def test_wallbox_timeout_keep_profile():
     assert wb.effective_limit(1100) == 0
 
 
-def test_fallback_test_against_simulator_both_profiles():
-    """The fallback test pauses, goes silent and reads back: passes only when the charger
-    charges again by itself."""
+def test_fallback_test_against_simulator_all_profiles():
+    """The fallback test goes silent twice, once from charging and once from a pause, and
+    reads back: verified only when the timeout neither pauses the car nor keeps a pause."""
     from sonnenwerk.controller import ChargeController
     from sonnenwerk.simulator.server import ModbusRtuOverTcpSimServer
 
@@ -84,7 +84,7 @@ def test_fallback_test_against_simulator_both_profiles():
         server = await asyncio.start_server(ModbusRtuOverTcpSimServer(sim.wallbox).handle, "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         results = []
-        conf = {"comm_timeout_s": 10, "fallback_a": 16}
+        conf = {"comm_timeout_s": 10, "fallback_a": 16, "max_a": 16}
         ctl = ChargeController(lambda: conf, on_fallback_result=results.append)
         ctl.wallbox = AbbTerraAC({"id": "wb", "host": "127.0.0.1", "port": port, "transport": "rtu_over_tcp", "allow_writes": True})
         import sonnenwerk.controller as c
@@ -110,9 +110,13 @@ def test_fallback_test_against_simulator_both_profiles():
         return results, ctl.state.history[0]
 
     res, test = asyncio.run(run("fallback"))
-    assert res == [True] and test["passed"]
+    assert res == [{"fallback_verified": True, "timeout_safe": True}] and test["passed"]
+    # keeps the last limit: a pause would outlive the app, the timeout itself is harmless
     res, test = asyncio.run(run("keep"))
-    assert res == [False] and not test["passed"]
+    assert res == [{"fallback_verified": False, "timeout_safe": True}] and not test["passed"]
+    # pauses on timeout: the app must use the longest timeout and never pause
+    res, test = asyncio.run(run("zero"))
+    assert res == [{"fallback_verified": False, "timeout_safe": False}] and not test["timeout_safe"]
 
 
 def test_inverter_relays_grid_values():
@@ -150,3 +154,38 @@ def test_speedwire_parser():
     assert v["serial"] == 3001234567 and v["grid_import_w"] == 1234.5 and v["grid_export_w"] == 0
     assert v["grid_import_total_wh"] == 1000 and v["grid_export_total_wh"] == 2000
     assert parse_speedwire(b"garbage") is None
+
+
+def test_hybrid_driver_against_simulator():
+    """Sunny Tripower SE: PV from both DC inputs, AC including the battery, no battery
+    total counters (exception 02 on the real device)."""
+    from sonnenwerk.devices import SmaHybrid
+
+    async def main():
+        sim = Simulator()
+        servers, (_, p_sto, _) = await _serve(sim)
+        try:
+            dev = SmaHybrid({"id": "stp80", "host": "127.0.0.1", "port": p_sto, "unit": 3, "grid_meter": True})
+            s = await dev.update()
+            assert s.online, s.last_error
+            v = s.values
+            assert v["charge_total_wh"] is None and v["discharge_total_wh"] is None
+            assert v["power_w"] == pytest.approx(sim.site.now["stp80"], abs=2)
+            assert 0 <= v["soc"] <= 100 and "grid_import_w" in v
+            dev.close()
+        finally:
+            for srv in servers:
+                srv.close()
+
+    asyncio.run(main())
+
+
+def test_hybrid_house_balance_uses_ac_power():
+    from sonnenwerk.engine import _ac_power
+
+    hyb = {"hybrid": True, "power_w": 3000, "values": {"power_w": 3000, "ac_power_w": 4800, "discharge_w": 2000, "charge_w": 0}}
+    assert _ac_power(hyb) == 4800
+    # no AC value (NaN): estimated from PV and battery
+    hyb["values"]["ac_power_w"] = None
+    assert _ac_power(hyb) == 5000
+    assert _ac_power({"power_w": 1200, "values": {}}) == 1200

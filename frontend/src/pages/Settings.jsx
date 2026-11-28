@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks'
 import { api, useApi } from '../api'
-import { Card, Field, Toggle, Notice, Segmented, Stat } from '../components/ui'
+import { Card, Field, Toggle, Notice, Segmented, Stat, DecimalInput } from '../components/ui'
 import { num, dateTime, ago, bytes } from '../format'
 import { ThemeSwitch } from '../theme'
 
@@ -38,6 +38,7 @@ export function SettingsPage({ live, params }) {
 
 const NEW_DEVICE = {
   sma_inverter: { name: 'Neuer Wechselrichter', port: 502, unit: 3, function: 4, transport: 'tcp' },
+  sma_hybrid: { name: 'Hybrid-Wechselrichter', port: 502, unit: 3, function: 4, transport: 'tcp', grid_meter: true },
   sma_storage: { name: 'Batteriespeicher', port: 502, unit: 3, function: 4, transport: 'tcp' },
   sma_energy_meter: { name: 'Home Manager', port: 9522, serial: '', multicast: true },
   abb_terra_ac: { name: 'Wallbox', port: 8080, unit: 1, function: 3, transport: 'rtu_over_tcp', register_map: 'abb_v1.7' },
@@ -62,7 +63,7 @@ function Devices({ devices, meta, live, save }) {
         {rows.map((d, i) => {
           const st = states[d.id]
           const modbus = d.kind !== 'sma_energy_meter'
-          const writable = d.kind === 'abb_terra_ac' || d.kind === 'sma_storage'
+          const writable = ['abb_terra_ac', 'sma_storage', 'sma_hybrid'].includes(d.kind)
           return (
             <div class="device-row">
               <div class="device-row-head">
@@ -72,6 +73,10 @@ function Devices({ devices, meta, live, save }) {
                 <Toggle checked={d.enabled} onChange={(v) => upd(i, { enabled: v })} label="aktiv" />
                 <button class="btn ghost small" onClick={() => confirm(`${d.name} entfernen?`) && setRows(rows.filter((_, j) => j !== i))}>Entfernen</button>
               </div>
+              {st?.online && <div class="muted small">Erreichbar, zuletzt {ago(st.last_ok)}</div>}
+              {st && !st.online && st.last_error && <div class="muted small">Nicht erreichbar. Letzter Fehler: {st.last_error}</div>}
+              <details class="expert">
+              <summary>Verbindung und Rechte (für Fachleute)</summary>
               <div class="form-grid">
                 <Field label={modbus ? 'IP-Adresse / Host' : 'Absender (optional)'}><input value={d.host} placeholder="192.0.2.x" onInput={(e) => upd(i, { host: e.currentTarget.value.trim() })} /></Field>
                 <Field label={modbus ? 'Port' : 'UDP-Port'}><input type="number" value={d.port} onInput={(e) => upd(i, { port: int(e.currentTarget.value) })} /></Field>
@@ -79,25 +84,24 @@ function Devices({ devices, meta, live, save }) {
                 {modbus && (
                   <Field label="Verbindung">
                     <select value={d.transport || 'tcp'} onChange={(e) => upd(i, { transport: e.currentTarget.value })}>
-                      <option value="tcp">Modbus TCP</option><option value="rtu_over_tcp">Modbus RTU über TCP (Gateway)</option>
+                      <option value="tcp">Modbus TCP</option><option value="rtu_over_tcp">RTU über TCP</option>
                     </select>
                   </Field>
                 )}
                 {modbus && (
                   <Field label="Lesefunktion">
                     <select value={d.function || (d.kind.startsWith('sma') ? 4 : 3)} onChange={(e) => upd(i, { function: Number(e.currentTarget.value) })}>
-                      <option value="4">FC 4 (Input-Register)</option><option value="3">FC 3 (Holding-Register)</option>
+                      <option value="4">FC 4 (Input)</option><option value="3">FC 3 (Holding)</option>
                     </select>
                   </Field>
                 )}
                 {!modbus && <Field label="Seriennummer" hint="leer = jede"><input value={d.serial || ''} onInput={(e) => upd(i, { serial: e.currentTarget.value.trim() })} /></Field>}
               </div>
-              {d.kind === 'sma_inverter' && <Toggle checked={!!d.grid_meter} onChange={(v) => upd(i, { grid_meter: v })} label="liefert Netzbezug und Einspeisung (vom Home Manager)" />}
+              {(d.kind === 'sma_inverter' || d.kind === 'sma_hybrid') && <Toggle checked={!!d.grid_meter} onChange={(v) => upd(i, { grid_meter: v })} label="liefert Netzbezug und Einspeisung (vom Home Manager)" />}
               {writable && (
                 <Toggle checked={!!d.allow_writes} onChange={(v) => upd(i, { allow_writes: v })} label="Sonnenwerk darf an dieses Gerät schreiben (steuern)" />
               )}
-              {st && !st.online && st.last_error && <div class="muted small">Letzter Fehler: {st.last_error}</div>}
-              {st?.online && <div class="muted small">Erreichbar, zuletzt {ago(st.last_ok)}</div>}
+              </details>
             </div>
           )
         })}
@@ -122,16 +126,16 @@ function Tariff({ tariff, save, meta }) {
       <Segmented value={t.import_mode} onChange={(v) => setT({ ...t, import_mode: v })} options={[['dynamic', 'Börsenpreis + Aufschlag'], ['fixed', 'Fester Preis']]} />
       <div class="form-grid">
         {t.import_mode === 'fixed' ? (
-          <Field label="Strompreis (ct/kWh, brutto)"><input type="number" step="0.01" value={t.import_ct} onInput={(e) => setT({ ...t, import_ct: Number(e.currentTarget.value) })} /></Field>
+          <Field label="Strompreis (ct/kWh, brutto)" hint="1 bis 150"><DecimalInput min={1} max={150} value={t.import_ct} onValue={(v) => setT((x) => ({ ...x, import_ct: v }))} /></Field>
         ) : (
           <>
-            <Field label="Aufschlag (ct/kWh, netto)" hint="Netzentgelte, Umlagen, Stromsteuer, Marge"><input type="number" step="0.01" value={t.dynamic_surcharge_ct} onInput={(e) => setT({ ...t, dynamic_surcharge_ct: Number(e.currentTarget.value) })} /></Field>
-            <Field label="MwSt. (%)"><input type="number" step="1" value={t.vat_percent} onInput={(e) => setT({ ...t, vat_percent: Number(e.currentTarget.value) })} /></Field>
-            <Field label="Ersatzpreis ohne Börsendaten (ct/kWh)"><input type="number" step="0.01" value={t.import_ct} onInput={(e) => setT({ ...t, import_ct: Number(e.currentTarget.value) })} /></Field>
+            <Field label="Aufschlag (ct/kWh, netto)" hint="Netzentgelte, Umlagen, Stromsteuer, Marge"><DecimalInput min={0} max={100} value={t.dynamic_surcharge_ct} onValue={(v) => setT((x) => ({ ...x, dynamic_surcharge_ct: v }))} /></Field>
+            <Field label="MwSt. (%)"><DecimalInput min={0} max={100} value={t.vat_percent} onValue={(v) => setT((x) => ({ ...x, vat_percent: v }))} /></Field>
+            <Field label="Ersatzpreis ohne Börsendaten (ct/kWh)" hint="1 bis 150"><DecimalInput min={1} max={150} value={t.import_ct} onValue={(v) => setT((x) => ({ ...x, import_ct: v }))} /></Field>
           </>
         )}
-        <Field label="Einspeisevergütung (ct/kWh)"><input type="number" step="0.01" value={t.feedin_ct} onInput={(e) => setT({ ...t, feedin_ct: Number(e.currentTarget.value) })} /></Field>
-        <Field label="Grundpreis (€/Monat)" hint="wird in den Finanzen anteilig ausgewiesen"><input type="number" step="0.01" value={t.monthly_base_eur} onInput={(e) => setT({ ...t, monthly_base_eur: Number(e.currentTarget.value) })} /></Field>
+        <Field label="Einspeisevergütung (ct/kWh)" hint="0 bis 100"><DecimalInput min={0} max={100} value={t.feedin_ct} onValue={(v) => setT((x) => ({ ...x, feedin_ct: v }))} /></Field>
+        <Field label="Grundpreis (€/Monat)" hint="wird in den Finanzen anteilig ausgewiesen"><DecimalInput min={0} max={200} value={t.monthly_base_eur} onValue={(v) => setT((x) => ({ ...x, monthly_base_eur: v }))} /></Field>
       </div>
       <div class="muted small">Börsenpreise: {meta.price_status?.last ? `zuletzt ${ago(meta.price_status.last)}${meta.price_status.error ? `, Fehler: ${meta.price_status.error}` : `, ${meta.price_status.count} Werte`}` : 'noch nicht abgerufen'}.</div>
       <div class="btn-row"><button class="btn primary" onClick={() => save('tariff', t)}>Tarif speichern</button></div>
@@ -190,42 +194,57 @@ function Notifications({ conf, meta, save }) {
 }
 
 function Import() {
-  const [file, setFile] = useState(null)
-  const [preview, setPreview] = useState(null)
-  const [result, setResult] = useState(null)
+  const [files, setFiles] = useState([])
+  const [previews, setPreviews] = useState(null)
+  const [results, setResults] = useState(null)
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(false)
   const [history, , reloadHistory] = useApi('/api/imports')
+  // one file after the other (a week export each); a failed file does not stop the rest
   const send = async (commit) => {
-    if (!file) return
+    if (!files.length) return
     setBusy(true); setErr(null)
-    const fd = new FormData()
-    fd.append('file', file)
-    try {
-      const r = await api(`/api/import/${commit ? 'commit' : 'preview'}`, { method: 'POST', body: fd })
-      if (commit) { setResult(r); setPreview(null); reloadHistory() } else setPreview(r)
-    } catch (e) { setErr(e.message) } finally { setBusy(false) }
+    const out = []
+    for (const file of files) {
+      const fd = new FormData()
+      fd.append('file', file)
+      try {
+        out.push({ name: file.name, ...(await api(`/api/import/${commit ? 'commit' : 'preview'}`, { method: 'POST', body: fd })) })
+      } catch (e) { out.push({ name: file.name, error: e.message }) }
+      if (commit) setResults([...out])
+    }
+    if (commit) { setResults(out); setPreviews(null); reloadHistory() } else setPreviews(out)
+    setBusy(false)
   }
+  const preview = previews && previews.find((p) => !p.error)
+  const importable = previews && previews.some((p) => !p.error && !p.already_imported)
   const KIND = { interval: 'Intervallwerte', day: 'Tageswerte', month: 'Monatswerte' }
   return (
     <>
       <Card title="Sunny-Portal-Export importieren" subtitle="CSV aus dem Sunny Portal (Energie und Leistung / Analyse), Tag, Monat oder Jahr">
-        <p class="muted small">Zuerst zeigt Sonnenwerk, welche Spalten erkannt wurden. Eine Datei lässt sich nur einmal importieren, und von Sonnenwerk selbst gemessene Werte werden nie überschrieben.</p>
-        <input type="file" accept=".csv,text/csv,text/plain" onChange={(e) => { setFile(e.currentTarget.files[0]); setPreview(null); setResult(null); setErr(null) }} />
+        <p class="muted small">Im Sunny Portal unter „Analyse Pro“ eine Woche als CSV exportieren (am besten mit Leistung, Netzbezug, Einspeisung und Batterie). Mehrere Wochen auf einmal auswählen geht. Zuerst zeigt Sonnenwerk, welche Spalten erkannt wurden. Eine Datei lässt sich nur einmal importieren, überlappende Wochen schaden nicht, und von Sonnenwerk selbst gemessene Werte werden nie überschrieben.</p>
+        <input type="file" multiple accept=".csv,text/csv,text/plain" onChange={(e) => { setFiles([...e.currentTarget.files]); setPreviews(null); setResults(null); setErr(null) }} />
         <div class="btn-row">
-          <button class="btn" disabled={!file || busy} onClick={() => send(false)}>Vorschau</button>
-          <button class="btn primary" disabled={!preview || preview.already_imported || busy} onClick={() => send(true)}>Importieren</button>
+          <button class="btn" disabled={!files.length || busy} onClick={() => send(false)}>Vorschau</button>
+          <button class="btn primary" disabled={!importable || busy} onClick={() => send(true)}>{files.length > 1 ? `${files.length} Dateien importieren` : 'Importieren'}</button>
+          {busy && <span class="muted small">Bitte warten …</span>}
         </div>
         {err && <Notice kind="error">{err}</Notice>}
-        {preview && (
+        {previews && (
           <div class="preview">
-            {preview.already_imported && <Notice kind="warn">Diese Datei wurde bereits importiert.</Notice>}
-            <div>{preview.rows} Zeilen, {KIND[preview.kind]}, {fmtWhen(preview.first)} bis {fmtWhen(preview.last)}</div>
-            <table><thead><tr><th>Spalte</th><th>wird zu</th><th>Einheit</th></tr></thead>
-              <tbody>{preview.columns.map((c) => <tr><td>{c.header}</td><td>{FIELD_LABELS[c.field]}</td><td>{c.unit}</td></tr>)}</tbody></table>
+            <div class="table-wrap"><table><thead><tr><th>Datei</th><th>Zeitraum</th><th>Zeilen</th><th>Stand</th></tr></thead>
+              <tbody>{previews.map((p) => <tr><td>{p.name}</td><td>{p.error ? '–' : `${fmtWhen(p.first)} – ${fmtWhen(p.last)}`}</td><td>{p.error ? '–' : `${p.rows} (${KIND[p.kind]})`}</td><td>{p.error ? <span class="tag bad">{p.error}</span> : p.already_imported ? <span class="tag">bereits importiert</span> : <span class="tag ok">bereit</span>}</td></tr>)}</tbody></table></div>
+            {preview && (
+              <>
+                <div class="muted small">Erkannte Spalten{preview.plant ? ` (Anlage ${preview.plant})` : ''}:</div>
+                <div class="table-wrap"><table><thead><tr><th>Spalte</th><th>wird zu</th><th>Einheit</th></tr></thead>
+                  <tbody>{preview.columns.map((c) => <tr><td>{c.header}</td><td>{c.field === 'inverter' ? `Wechselrichter ${c.device}` : FIELD_LABELS[c.field]}</td><td>{c.unit}</td></tr>)}</tbody></table></div>
+                {preview.ignored?.length > 0 && <div class="muted small">Nicht übernommen: {preview.ignored.join(' · ')}</div>}
+              </>
+            )}
           </div>
         )}
-        {result && <Notice kind="ok">{result.written} Zeilen importiert.</Notice>}
+        {results && <Notice kind={results.some((r) => r.error) ? 'warn' : 'ok'}>{results.filter((r) => !r.error).reduce((a, r) => a + (r.written || 0), 0)} Zeilen aus {results.filter((r) => !r.error).length} Datei(en) importiert.{results.filter((r) => r.error).map((r) => ` ${r.name}: ${r.error}.`).join('')}</Notice>}
       </Card>
       <Card title="Bisherige Importe">
         <div class="table-wrap"><table>
@@ -278,16 +297,16 @@ function System({ settings, meta, save }) {
       </Card>
       <Card title="Aufbewahrung">
         <div class="form-grid">
-          <Field label="Fünf-Minuten-Werte (Tage)" hint="0 = unbegrenzt; Tageswerte bleiben immer"><input type="number" min="0" value={ret.samples_days} onInput={(e) => setRet({ ...ret, samples_days: Number(e.currentTarget.value) })} /></Field>
-          <Field label="Ereignisse (Tage)" hint="0 = unbegrenzt"><input type="number" min="0" value={ret.events_days} onInput={(e) => setRet({ ...ret, events_days: Number(e.currentTarget.value) })} /></Field>
+          <Field label="Fünf-Minuten-Werte (Tage)" hint="0 = unbegrenzt; Tageswerte bleiben immer"><DecimalInput min={0} value={ret.samples_days} onValue={(v) => setRet((x) => ({ ...x, samples_days: v }))} /></Field>
+          <Field label="Ereignisse (Tage)" hint="0 = unbegrenzt"><DecimalInput min={0} value={ret.events_days} onValue={(v) => setRet((x) => ({ ...x, events_days: v }))} /></Field>
         </div>
         <div class="btn-row"><button class="btn primary" onClick={() => save('retention', ret)}>Speichern</button></div>
       </Card>
       <Card title="Anlage">
         <div class="form-grid">
           <Field label="Name"><input value={site.name} onInput={(e) => setSite({ ...site, name: e.currentTarget.value })} /></Field>
-          <Field label="PV-Leistung (kWp)" hint="für den spezifischen Ertrag"><input type="number" step="0.1" value={site.pv_kwp} onInput={(e) => setSite({ ...site, pv_kwp: Number(e.currentTarget.value) })} /></Field>
-          <Field label="CO₂ je kWh Netzstrom (g)" hint="Umweltbundesamt, Strommix 2023: 380 g"><input type="number" step="1" value={site.co2_g_per_kwh} onInput={(e) => setSite({ ...site, co2_g_per_kwh: Number(e.currentTarget.value) })} /></Field>
+          <Field label="PV-Leistung (kWp)" hint="für den spezifischen Ertrag"><DecimalInput value={site.pv_kwp} onValue={(v) => setSite((x) => ({ ...x, pv_kwp: v }))} /></Field>
+          <Field label="CO₂ je kWh Netzstrom (g)" hint="Umweltbundesamt, Strommix 2023: 380 g"><DecimalInput value={site.co2_g_per_kwh} onValue={(v) => setSite((x) => ({ ...x, co2_g_per_kwh: v }))} /></Field>
         </div>
         <div class="btn-row"><button class="btn primary" onClick={() => save('site', site)}>Speichern</button></div>
       </Card>

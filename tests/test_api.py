@@ -28,14 +28,17 @@ def test_charging_validation(tmp_path):
         assert c.put("/api/charging", json={"evil": 1}).status_code == 400
 
 
+TOKEN = "123456789:AAH" + "x" * 32
+
+
 def test_secrets_are_masked(tmp_path):
     with make(tmp_path) as c:
-        c.put("/api/settings/notifications", json={"telegram": {"enabled": True, "token": "geheim", "chat_id": "1"}})
+        c.put("/api/settings/notifications", json={"telegram": {"enabled": True, "token": TOKEN, "chat_id": "1"}})
         pub = c.get("/api/settings").json()["settings"]["notifications"]["telegram"]
-        assert pub["token"] != "geheim"
+        assert pub["token"] != TOKEN
         # sending the mask back keeps the stored value
         c.put("/api/settings/notifications", json={"telegram": pub})
-        assert c.app.state.settings.get("notifications")["telegram"]["token"] == "geheim"
+        assert c.app.state.settings.get("notifications")["telegram"]["token"] == TOKEN
 
 
 def test_tariff_marks_user_set_and_history(tmp_path):
@@ -114,3 +117,15 @@ def test_simulated_device_list_is_kept_apart(tmp_path):
     with TestClient(create_app(real, start_engine=False), headers={"X-Sonnenwerk": "1"}) as c:
         devs = c.get("/api/settings").json()["settings"]["devices"]
         assert devs[0]["host"] == "192.0.2.10" and devs[0]["name"] == "Sunny Boy 3.0"
+
+
+def test_validation_rejects_implausible_values(tmp_path):
+    with make(tmp_path) as c:
+        assert c.put("/api/charging", json={"phases": 3.5}).status_code == 400
+        assert c.put("/api/charging", json={"timeout_safe": True}).status_code == 400
+        assert c.put("/api/settings/tariff", json={"import_ct": 325}).status_code == 400  # lost comma
+        bad = {"discord": {"enabled": True, "webhook": "https://example.org/api/webhooks/1/x"}}
+        assert c.put("/api/settings/notifications", json=bad).status_code == 400
+        ok = {"discord": {"enabled": False, "webhook": "https://discord.com/api/webhooks/123/abc_DEF-1"}}
+        assert c.put("/api/settings/notifications", json=ok).status_code == 200
+        assert c.post("/api/charging/test", json={"kind": "current", "amps": 30}).status_code == 400

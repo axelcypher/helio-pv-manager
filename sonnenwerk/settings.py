@@ -23,8 +23,9 @@ def real_devices() -> list[dict[str, Any]]:
     return [
         {"id": "sb30", "name": "Sunny Boy 3.0", "kind": "sma_inverter", "host": "192.0.2.10", "port": 502, "unit": 3, "function": 4, "transport": "tcp", "grid_meter": True, "enabled": True, "allow_writes": False},
         {"id": "sb40", "name": "Sunny Boy 4.0", "kind": "sma_inverter", "host": "192.0.2.11", "port": 502, "unit": 3, "function": 4, "transport": "tcp", "grid_meter": True, "enabled": True, "allow_writes": False},
-        # most likely 192.0.2.12 (not the older one); its Modbus TCP is still switched off
-        {"id": "sbs37", "name": "Sunny Boy Storage 3.7", "kind": "sma_storage", "host": "192.0.2.12", "port": 502, "unit": 3, "function": 4, "transport": "tcp", "enabled": True, "allow_writes": False},
+        # hybrid inverter with PV inputs and a battery, verified
+        # hybrid inverter with PV inputs and a battery
+        {"id": "stp80", "name": "Sunny Tripower 8.0 SE", "kind": "sma_hybrid", "host": "192.0.2.12", "port": 502, "unit": 3, "function": 4, "transport": "tcp", "grid_meter": True, "enabled": True, "allow_writes": False},
         # Sunny Home Manager 2.0: no Modbus, Speedwire only. Not needed while the Sunny
         # Boys relay its values; kept as an alternative source
         {"id": "shm", "name": "Sunny Home Manager 2.0", "kind": "sma_energy_meter", "host": "192.0.2.14", "port": 9522, "serial": "", "multicast": True, "enabled": False, "allow_writes": False},
@@ -34,11 +35,11 @@ def real_devices() -> list[dict[str, Any]]:
     ]
 
 
-def simulated_devices(host: str) -> list[dict[str, Any]]:
+def simulated_devices(host: str, base_port: int = 1502) -> list[dict[str, Any]]:
     devices = [d for d in real_devices() if d["kind"] != "sma_energy_meter"]
     for i, dev in enumerate(devices):
         # the simulated wallbox speaks RTU over TCP like the real gateway
-        dev.update(host=host, port=1502 + i, enabled=True, allow_writes=True)
+        dev.update(host=host, port=base_port + i, enabled=True, allow_writes=True)
     return devices
 
 
@@ -46,7 +47,7 @@ def defaults(config: Config) -> dict[str, Any]:
     return {
         # co2: g CO2 per kWh grid electricity avoided by own generation (UBA, German mix 2023)
         "site": {"name": "der Anlage", "pv_kwp": 10.0, "co2_g_per_kwh": 380},
-        "devices": simulated_devices(config.simulator_host) if config.simulation else real_devices(),
+        "devices": simulated_devices(config.simulator_host, config.simulator_port) if config.simulation else real_devices(),
         # grid import/export: first device with grid values, in this order: inverters with
         # grid_meter (relayed SHM values), sma_energy_meter (Speedwire), storage inverter
         "grid": {"source": "auto"},
@@ -86,6 +87,9 @@ def defaults(config: Config) -> dict[str, Any]:
             # set by the fallback test in the UI: the charger charges again after the
             # communication timeout from a pause. Until then the app never pauses.
             "fallback_verified": False,
+            # set by the same test: the charger keeps charging after the timeout (None =
+            # not tested). Until True the app writes the longest timeout (65535 s).
+            "timeout_safe": None,
         },
         "notifications": {
             "email": {"enabled": False, "to": []},
@@ -109,7 +113,7 @@ def _merge(base: Any, override: Any) -> Any:
     if isinstance(base, dict) and isinstance(override, dict):
         out = dict(base)
         for key, value in override.items():
-            out[key] = _merge(base.get(key), value) if key in base else value
+            out[key] = None if value is None else (_merge(base.get(key), value) if key in base else value)
         return out
     return copy.deepcopy(override) if override is not None else copy.deepcopy(base)
 

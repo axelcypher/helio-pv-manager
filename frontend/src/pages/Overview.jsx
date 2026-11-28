@@ -88,10 +88,11 @@ export function Overview({ live }) {
               <div class="device-value">
                 {d.kind === 'sma_inverter' && d.online && power(d.values.power_w)}
                 {d.kind === 'sma_storage' && d.online && `${num(d.values.soc)} %`}
+                {d.kind === 'sma_hybrid' && d.online && `${power(d.values.power_w)} · ${num(d.values.soc)} %`}
                 {d.kind === 'abb_terra_ac' && d.online && power(d.values.power_w)}
                 {d.kind === 'sma_energy_meter' && d.online && power(d.values.grid_import_w - d.values.grid_export_w)}
               </div>
-              {d.kind === 'sma_inverter' && d.online && <InverterDetails v={d.values} />}
+              {(d.kind === 'sma_inverter' || d.kind === 'sma_hybrid') && d.online && <InverterDetails v={d.values} />}
             </li>
           ))}
           {!live?.devices?.length && <li class="muted">Keine Geräte eingerichtet.</li>}
@@ -126,6 +127,11 @@ function InverterDetails({ v }) {
           {row('Netzspannung', v.grid_voltage_v != null ? `${num(v.grid_voltage_v, 1)} V` : null)}
           {row('Frequenz', v.frequency_hz != null ? `${num(v.frequency_hz, 2)} Hz` : null)}
           {row('Temperatur', v.temperature_c != null ? `${num(v.temperature_c, 1)} °C` : null)}
+          {row('Batterie', v.soc != null ? `${num(v.soc)} %${v.battery_status ? `, ${v.battery_status}` : ''}` : null)}
+          {row('Batterie laden / entladen', v.soc != null ? `${power(v.charge_w)} / ${power(v.discharge_w)}` : null)}
+          {row('Batteriespannung', v.battery_voltage_v != null ? `${num(v.battery_voltage_v, 1)} V` : null)}
+          {row('Batterietemperatur', v.battery_temperature_c != null ? `${num(v.battery_temperature_c, 1)} °C` : null)}
+          {row('AC-Leistung (mit Batterie)', v.ac_power_w != null ? power(v.ac_power_w) : null)}
         </tbody>
       </table>
     </details>
