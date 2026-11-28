@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { api, useApi } from '../api'
 import { Card, Field, Toggle, Notice, Segmented, Stat } from '../components/ui'
 import { num, dateTime, ago, bytes } from '../format'
+import { ThemeSwitch } from '../theme'
 
 const SECTIONS = [['geraete', 'Geräte'], ['tarif', 'Tarif'], ['benachrichtigungen', 'Benachrichtigungen'], ['import', 'Import'], ['system', 'System']]
 
@@ -35,30 +36,66 @@ export function SettingsPage({ live, params }) {
   )
 }
 
+const NEW_DEVICE = {
+  sma_inverter: { name: 'Neuer Wechselrichter', port: 502, unit: 3, function: 4, transport: 'tcp' },
+  sma_storage: { name: 'Batteriespeicher', port: 502, unit: 3, function: 4, transport: 'tcp' },
+  sma_energy_meter: { name: 'Home Manager', port: 9522, serial: '', multicast: true },
+  abb_terra_ac: { name: 'Wallbox', port: 8080, unit: 1, function: 3, transport: 'rtu_over_tcp', register_map: 'abb_v1.7' },
+}
+
 function Devices({ devices, meta, live, save }) {
   const [rows, setRows] = useState(devices)
+  const [kind, setKind] = useState('sma_inverter')
   useEffect(() => setRows(devices), [devices])
   const states = Object.fromEntries((live?.devices || []).map((d) => [d.id, d]))
   const upd = (i, patch) => setRows(rows.map((r, j) => (i === j ? { ...r, ...patch } : r)))
+  const int = (v) => (v === '' ? '' : Math.trunc(Number(v)))
+  const add = () => {
+    let n = rows.length + 1
+    while (rows.some((r) => r.id === `${kind.split('_')[1]}${n}`)) n++
+    setRows([...rows, { id: `${kind.split('_')[1]}${n}`, kind, host: '', enabled: false, allow_writes: false, ...NEW_DEVICE[kind] }])
+  }
   return (
-    <Card title="Geräte (Modbus TCP)" subtitle="SMA: Port 502, Unit-ID 3. ABB Terra AC über das Modbus-TCP-Gateway.">
-      {meta.simulation && <Notice>Simulationsmodus: Die Adressen zeigen auf den Simulator. Für die echten Geräte die IP-Adressen eintragen (z. B. 192.0.2.10) und den Simulationsmodus in der Konfiguration abschalten.</Notice>}
+    <Card title="Geräte" subtitle="SMA per Modbus TCP (Port 502, Unit 3). Wallbox über das Gateway (RTU über TCP).">
+      {meta.simulation && <Notice>Simulationsmodus: Die Adressen zeigen auf den Simulator. Für die echten Geräte den Simulationsmodus in der Konfiguration abschalten.</Notice>}
       <div class="device-edit">
         {rows.map((d, i) => {
           const st = states[d.id]
+          const modbus = d.kind !== 'sma_energy_meter'
+          const writable = d.kind === 'abb_terra_ac' || d.kind === 'sma_storage'
           return (
             <div class="device-row">
               <div class="device-row-head">
                 <span class={`dot ${st?.online ? 'ok' : 'off'}`} />
-                <input class="inline-input" value={d.name} onInput={(e) => upd(i, { name: e.currentTarget.value })} />
+                <input class="inline-input" value={d.name} aria-label="Name" onInput={(e) => upd(i, { name: e.currentTarget.value })} />
                 <span class="muted small">{meta.device_kinds[d.kind]}</span>
                 <Toggle checked={d.enabled} onChange={(v) => upd(i, { enabled: v })} label="aktiv" />
+                <button class="btn ghost small" onClick={() => confirm(`${d.name} entfernen?`) && setRows(rows.filter((_, j) => j !== i))}>Entfernen</button>
               </div>
               <div class="form-grid">
-                <Field label="IP-Adresse / Host"><input value={d.host} placeholder="192.0.2.x" onInput={(e) => upd(i, { host: e.currentTarget.value.trim() })} /></Field>
-                <Field label="Port"><input type="number" value={d.port} onInput={(e) => upd(i, { port: Number(e.currentTarget.value) })} /></Field>
-                <Field label="Unit-ID"><input type="number" value={d.unit} onInput={(e) => upd(i, { unit: Number(e.currentTarget.value) })} /></Field>
+                <Field label={modbus ? 'IP-Adresse / Host' : 'Absender (optional)'}><input value={d.host} placeholder="192.0.2.x" onInput={(e) => upd(i, { host: e.currentTarget.value.trim() })} /></Field>
+                <Field label={modbus ? 'Port' : 'UDP-Port'}><input type="number" value={d.port} onInput={(e) => upd(i, { port: int(e.currentTarget.value) })} /></Field>
+                {modbus && <Field label="Unit-ID"><input type="number" value={d.unit} onInput={(e) => upd(i, { unit: int(e.currentTarget.value) })} /></Field>}
+                {modbus && (
+                  <Field label="Verbindung">
+                    <select value={d.transport || 'tcp'} onChange={(e) => upd(i, { transport: e.currentTarget.value })}>
+                      <option value="tcp">Modbus TCP</option><option value="rtu_over_tcp">Modbus RTU über TCP (Gateway)</option>
+                    </select>
+                  </Field>
+                )}
+                {modbus && (
+                  <Field label="Lesefunktion">
+                    <select value={d.function || (d.kind.startsWith('sma') ? 4 : 3)} onChange={(e) => upd(i, { function: Number(e.currentTarget.value) })}>
+                      <option value="4">FC 4 (Input-Register)</option><option value="3">FC 3 (Holding-Register)</option>
+                    </select>
+                  </Field>
+                )}
+                {!modbus && <Field label="Seriennummer" hint="leer = jede"><input value={d.serial || ''} onInput={(e) => upd(i, { serial: e.currentTarget.value.trim() })} /></Field>}
               </div>
+              {d.kind === 'sma_inverter' && <Toggle checked={!!d.grid_meter} onChange={(v) => upd(i, { grid_meter: v })} label="liefert Netzbezug und Einspeisung (vom Home Manager)" />}
+              {writable && (
+                <Toggle checked={!!d.allow_writes} onChange={(v) => upd(i, { allow_writes: v })} label="Sonnenwerk darf an dieses Gerät schreiben (steuern)" />
+              )}
               {st && !st.online && st.last_error && <div class="muted small">Letzter Fehler: {st.last_error}</div>}
               {st?.online && <div class="muted small">Erreichbar, zuletzt {ago(st.last_ok)}</div>}
             </div>
@@ -67,9 +104,12 @@ function Devices({ devices, meta, live, save }) {
       </div>
       <div class="btn-row">
         <button class="btn primary" onClick={() => save('devices', rows)}>Geräte speichern</button>
-        <button class="btn ghost" onClick={() => setRows([...rows, { id: `inv${rows.length + 1}`, name: 'Neuer Wechselrichter', kind: 'sma_inverter', host: '', port: 502, unit: 3, enabled: false }])}>Wechselrichter hinzufügen</button>
+        <select value={kind} onChange={(e) => setKind(e.currentTarget.value)} aria-label="Gerätetyp" style={{ width: 'auto' }}>
+          {Object.entries(meta.device_kinds).map(([k, label]) => <option value={k}>{label}</option>)}
+        </select>
+        <button class="btn ghost" onClick={add}>Gerät hinzufügen</button>
       </div>
-      <p class="muted small">Netzbezug und Einspeisung liest Sonnenwerk vom Sunny Boy Storage, der sie vom Sunny Home Manager 2.0 bekommt (Register 30865/30867).</p>
+      <p class="muted small">Netzbezug und Einspeisung kommen vom ersten Gerät, das sie liefert: Sunny Boy mit Netzwerten, dann Home Manager (Speedwire), dann Batteriespeicher. Steuern darf Sonnenwerk ein Gerät nur, wenn es hier freigegeben ist.</p>
     </Card>
   )
 }
@@ -91,7 +131,7 @@ function Tariff({ tariff, save, meta }) {
           </>
         )}
         <Field label="Einspeisevergütung (ct/kWh)"><input type="number" step="0.01" value={t.feedin_ct} onInput={(e) => setT({ ...t, feedin_ct: Number(e.currentTarget.value) })} /></Field>
-        <Field label="Grundpreis (€/Monat)" hint="nur zur Information"><input type="number" step="0.01" value={t.monthly_base_eur} onInput={(e) => setT({ ...t, monthly_base_eur: Number(e.currentTarget.value) })} /></Field>
+        <Field label="Grundpreis (€/Monat)" hint="wird in den Finanzen anteilig ausgewiesen"><input type="number" step="0.01" value={t.monthly_base_eur} onInput={(e) => setT({ ...t, monthly_base_eur: Number(e.currentTarget.value) })} /></Field>
       </div>
       <div class="muted small">Börsenpreise: {meta.price_status?.last ? `zuletzt ${ago(meta.price_status.last)}${meta.price_status.error ? `, Fehler: ${meta.price_status.error}` : `, ${meta.price_status.count} Werte`}` : 'noch nicht abgerufen'}.</div>
       <div class="btn-row"><button class="btn primary" onClick={() => save('tariff', t)}>Tarif speichern</button></div>
@@ -116,8 +156,8 @@ function Notifications({ conf, meta, save }) {
     <>
       <Card title="Kanäle">
         <div class="channel">
-          <Toggle checked={c.email.enabled} onChange={(v) => setCh('email', { enabled: v })} label="E-Mail über das SMTP-Relay" />
-          <Field label="Empfänger (kommagetrennt)" hint={meta.smtp_configured ? `Absender ${meta.smtp_from}` : 'SMTP_HOST ist nicht konfiguriert'}>
+          <Toggle checked={c.email.enabled && meta.smtp_configured} disabled={!meta.smtp_configured} onChange={(v) => setCh('email', { enabled: v })} label="E-Mail über das SMTP-Relay" />
+          <Field label="Empfänger (kommagetrennt)" hint={meta.smtp_configured ? `Absender ${meta.smtp_from}` : 'Noch nicht verfügbar: der Mailserver ist für Sonnenwerk noch nicht eingerichtet'}>
             <input value={(c.email.to || []).join(', ')} onInput={(e) => setCh('email', { to: e.currentTarget.value.split(',').map((x) => x.trim()).filter(Boolean) })} />
           </Field>
         </div>
@@ -171,7 +211,7 @@ function Import() {
     <>
       <Card title="Sunny-Portal-Export importieren" subtitle="CSV aus dem Sunny Portal (Energie und Leistung / Analyse), Tag, Monat oder Jahr">
         <p class="muted small">Zuerst zeigt Sonnenwerk, welche Spalten erkannt wurden. Eine Datei lässt sich nur einmal importieren, und von Sonnenwerk selbst gemessene Werte werden nie überschrieben.</p>
-        <input type="file" accept=".csv,text/csv,text/plain" onChange={(e) => { setFile(e.currentTarget.files[0]); setPreview(null); setResult(null) }} />
+        <input type="file" accept=".csv,text/csv,text/plain" onChange={(e) => { setFile(e.currentTarget.files[0]); setPreview(null); setResult(null); setErr(null) }} />
         <div class="btn-row">
           <button class="btn" disabled={!file || busy} onClick={() => send(false)}>Vorschau</button>
           <button class="btn primary" disabled={!preview || preview.already_imported || busy} onClick={() => send(true)}>Importieren</button>
@@ -180,7 +220,7 @@ function Import() {
         {preview && (
           <div class="preview">
             {preview.already_imported && <Notice kind="warn">Diese Datei wurde bereits importiert.</Notice>}
-            <div>{preview.rows} Zeilen, {KIND[preview.kind]}, {preview.first} bis {preview.last}</div>
+            <div>{preview.rows} Zeilen, {KIND[preview.kind]}, {fmtWhen(preview.first)} bis {fmtWhen(preview.last)}</div>
             <table><thead><tr><th>Spalte</th><th>wird zu</th><th>Einheit</th></tr></thead>
               <tbody>{preview.columns.map((c) => <tr><td>{c.header}</td><td>{FIELD_LABELS[c.field]}</td><td>{c.unit}</td></tr>)}</tbody></table>
           </div>
@@ -191,7 +231,7 @@ function Import() {
         <div class="table-wrap"><table>
           <thead><tr><th>Datei</th><th>Art</th><th>Zeilen</th><th>Zeitraum</th><th>Importiert</th></tr></thead>
           <tbody>
-            {(history || []).map((h) => <tr><td>{h.filename}</td><td>{KIND[h.kind]}</td><td>{h.rows}</td><td>{h.first} – {h.last}</td><td>{dateTime(h.ts)}</td></tr>)}
+            {(history || []).map((h) => <tr><td>{h.filename}</td><td>{KIND[h.kind]}</td><td>{h.rows}</td><td>{fmtWhen(h.first)} – {fmtWhen(h.last)}</td><td>{dateTime(h.ts)}</td></tr>)}
             {history && !history.length && <tr><td colspan="5" class="muted">Noch nichts importiert.</td></tr>}
           </tbody>
         </table></div>
@@ -200,7 +240,16 @@ function Import() {
   )
 }
 
-const FIELD_LABELS = { pv: 'Erzeugung', load: 'Verbrauch', import: 'Netzbezug', export: 'Einspeisung', bat_charge: 'Batterieladung', bat_discharge: 'Batterieentladung', ev: 'Auto', self: 'Eigenverbrauch', soc: 'Ladezustand' }
+function fmtWhen(v) {
+  if (!v) return '–'
+  const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/)
+  if (!m) return v
+  return `${m[3]}.${m[2]}.${m[1]}${m[4] ? ` ${m[4]}:${m[5]}` : ''}`
+}
+
+const PURGE_LABELS = { samples: 'Fünf-Minuten-Werte', inverter_samples: 'Wechselrichter-Werte', daily: 'Tage', inverter_daily: 'Wechselrichter-Tage', events: 'Ereignisse', ev_sessions: 'Ladevorgänge' }
+
+const FIELD_LABELS = { pv: 'Erzeugung', load: 'Verbrauch', import: 'Netzbezug', export: 'Einspeisung', bat_charge: 'Batterieladung', bat_discharge: 'Batterieentladung', ev: 'Auto', self: 'Direkt-/Eigenverbrauch', soc: 'Ladezustand' }
 
 function System({ settings, meta, save }) {
   const [sys, , reload] = useApi('/api/system')
@@ -237,14 +286,18 @@ function System({ settings, meta, save }) {
       <Card title="Anlage">
         <div class="form-grid">
           <Field label="Name"><input value={site.name} onInput={(e) => setSite({ ...site, name: e.currentTarget.value })} /></Field>
-          <Field label="PV-Leistung (kWp)"><input type="number" step="0.1" value={site.pv_kwp} onInput={(e) => setSite({ ...site, pv_kwp: Number(e.currentTarget.value) })} /></Field>
+          <Field label="PV-Leistung (kWp)" hint="für den spezifischen Ertrag"><input type="number" step="0.1" value={site.pv_kwp} onInput={(e) => setSite({ ...site, pv_kwp: Number(e.currentTarget.value) })} /></Field>
+          <Field label="CO₂ je kWh Netzstrom (g)" hint="Umweltbundesamt, Strommix 2023: 380 g"><input type="number" step="1" value={site.co2_g_per_kwh} onInput={(e) => setSite({ ...site, co2_g_per_kwh: Number(e.currentTarget.value) })} /></Field>
         </div>
         <div class="btn-row"><button class="btn primary" onClick={() => save('site', site)}>Speichern</button></div>
       </Card>
       <Card title="Simulationsdaten">
         <p class="muted small">Werte aus dem Simulator sind markiert und lassen sich löschen, sobald die echten Geräte angebunden sind.</p>
         <button class="btn danger" onClick={purge}>Simulierte Daten löschen</button>
-        {purged && <div class="muted small">Gelöscht: {Object.entries(purged).map(([k, v]) => `${k} ${v}`).join(', ')}</div>}
+        {purged && <div class="muted small">Gelöscht: {Object.entries(purged).map(([k, v]) => `${PURGE_LABELS[k] || k}: ${num(v)}`).join(', ')}</div>}
+      </Card>
+      <Card title="Darstellung">
+        <ThemeSwitch />
       </Card>
       <Card title="Info">
         <div class="muted small">Sonnenwerk {meta.version} · Anmeldung: {meta.auth === 'oidc' ? 'authentik (OIDC)' : 'keine (lokal)'} · {meta.simulation ? 'Simulationsmodus' : 'Echte Geräte'}</div>

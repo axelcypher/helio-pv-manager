@@ -4,10 +4,10 @@ import { Card, Stat, Toggle, Field, Notice } from '../components/ui'
 import { power, kwh, num, eur, dateTime, duration } from '../format'
 
 const MODE_INFO = {
-  off: { title: 'Aus', text: 'Die Wallbox pausiert, bis ein anderer Modus gewählt wird.' },
-  pv: { title: 'Nur PV', text: 'Lädt nur mit Sonnenüberschuss, startet und stoppt mit Verzögerung.' },
-  minpv: { title: 'Min + PV', text: 'Lädt immer mit Mindeststrom, Überschuss obendrauf.' },
-  now: { title: 'Sofort', text: 'Volle Leistung, egal woher der Strom kommt.' },
+  pv: { title: 'Nur Sonnenstrom', text: 'Lädt nur, wenn die Sonne mehr liefert, als das Haus braucht.' },
+  minpv: { title: 'Sonne + etwas Netz', text: 'Lädt immer langsam, bei Sonne schneller.' },
+  now: { title: 'Schnell laden', text: 'Volle Leistung, auch mit Netzstrom.' },
+  off: { title: 'Aus', text: 'Das Auto lädt nicht.' },
 }
 
 export function Charging({ live }) {
@@ -20,6 +20,7 @@ export function Charging({ live }) {
   const wb = live?.wallbox
   const ctl = live?.control || data?.state
 
+  useEffect(() => { if (msg) { const t = setTimeout(() => setMsg(null), 6000); return () => clearTimeout(t) } }, [msg])
   const save = async (patch) => {
     setDraft({ ...s, ...patch })
     try {
@@ -29,8 +30,15 @@ export function Charging({ live }) {
       setMsg(null)
     } catch (e) {
       setMsg(e.message)
-      setDraft(data.settings)
+      setDraft({ ...data.settings })
     }
+  }
+  // number fields: an emptied field is not saved as 0
+  const saveNum = (key) => (e) => {
+    const raw = e.currentTarget.value
+    const v = Number(raw)
+    if (raw === '' || Number.isNaN(v)) { e.currentTarget.value = s[key]; return }
+    save({ [key]: v })
   }
 
   if (!s) return error ? <Notice kind="error">{error}</Notice> : <div class="skeleton" style={{ height: 400 }} />
@@ -50,20 +58,25 @@ export function Charging({ live }) {
         </div>
         {ctl?.fallback_detected && <Notice kind="warn">Die Wallbox folgt der Vorgabe nicht (Rückfallbetrieb?).</Notice>}
         {ctl?.storage_hold && <Notice>Die Batterie ist gerade gesperrt, damit sie nicht ins Auto entlädt.</Notice>}
-        {!data?.control_enabled && <Notice kind="warn">Die Ladesteuerung ist per Konfiguration abgeschaltet (nur Anzeige).</Notice>}
+        {ctl?.storage_error && <Notice kind="warn">Batteriespeicher nicht ansprechbar: {ctl.storage_error}. Die App versucht es weiter.</Notice>}
+        {!data?.control_enabled && <Notice kind="warn">Die Ladesteuerung ist abgeschaltet, Sonnenwerk zeigt nur an. Die Wallbox lädt wie ohne App.</Notice>}
+        {data?.control_enabled && !s.fallback_verified && (
+          <Notice kind="warn">Sicherheitsmodus: Solange nicht geprüft ist, dass die Wallbox ohne Sonnenwerk von selbst weiterlädt, pausiert die App das Auto nie, sondern lädt mindestens langsam. „Aus“ ist bis dahin gesperrt. Prüfen unter „Für Fachleute → Tests an der Wallbox → Rückfallverhalten testen“.</Notice>
+        )}
       </Card>
 
       <Card title="Lademodus" class="span-2">
         <div class="modes">
           {Object.entries(MODE_INFO).map(([key, m]) => (
-            <button type="button" class={`mode ${s.mode === key ? 'active' : ''} mode-${key}`} onClick={() => save({ mode: key })}>
+            <button type="button" class={`mode ${s.mode === key ? 'active' : ''} mode-${key}`} disabled={key === 'off' && !s.fallback_verified && s.mode !== 'off'}
+              title={key === 'off' && !s.fallback_verified ? 'Erst nach bestandenem Rückfalltest' : undefined} onClick={() => save({ mode: key })}>
               <span class="mode-title">{m.title}</span>
               <span class="mode-text">{m.text}</span>
             </button>
           ))}
         </div>
-        {msg && <Notice kind="error">{msg}</Notice>}
       </Card>
+      {msg && <div class="toast" role="alert">{msg}</div>}
 
       <Card title="Batterie und Auto">
         <Toggle checked={s.battery_for_car} onChange={(v) => save({ battery_for_car: v })} label="Batterie darf das Auto mitladen" />
@@ -82,28 +95,35 @@ export function Charging({ live }) {
       </Card>
 
       <Card title="Ladestrom">
+        <div class="muted small">{num(s.min_a)} A × {s.phases} Phase{s.phases > 1 ? 'n' : ''} = {power(s.min_a * perAmp)} Mindestleistung, höchstens {power(s.max_a * perAmp)}.</div>
+        <details class="expert">
+        <summary>Für Fachleute</summary>
         <div class="form-grid">
           <Field label="Phasen">
             <select value={s.phases} onChange={(e) => save({ phases: Number(e.currentTarget.value) })}>
               <option value="1">1-phasig</option><option value="3">3-phasig</option>
             </select>
           </Field>
-          <Field label="Mindeststrom (A)"><input type="number" min="6" max="32" value={s.min_a} onChange={(e) => save({ min_a: Number(e.currentTarget.value) })} /></Field>
-          <Field label="Höchststrom (A)"><input type="number" min="6" max="32" value={s.max_a} onChange={(e) => save({ max_a: Number(e.currentTarget.value) })} /></Field>
-          <Field label="Start-Verzögerung (s)"><input type="number" min="0" max="1800" value={s.start_delay_s} onChange={(e) => save({ start_delay_s: Number(e.currentTarget.value) })} /></Field>
-          <Field label="Stopp-Verzögerung (s)"><input type="number" min="0" max="3600" value={s.stop_delay_s} onChange={(e) => save({ stop_delay_s: Number(e.currentTarget.value) })} /></Field>
+          <Field label="Mindeststrom (A)" hint="6 bis 32"><input type="number" min="6" max="32" value={s.min_a} onChange={saveNum('min_a')} /></Field>
+          <Field label="Höchststrom (A)" hint="6 bis 32"><input type="number" min="6" max="32" value={s.max_a} onChange={saveNum('max_a')} /></Field>
+          <Field label="Wartezeit vor dem Start (s)" hint="gegen kurze Sonnenlücken"><input type="number" min="0" max="3600" value={s.start_delay_s} onChange={saveNum('start_delay_s')} /></Field>
+          <Field label="Wartezeit vor der Pause (s)" hint="gegen kurze Wolken"><input type="number" min="0" max="3600" value={s.stop_delay_s} onChange={saveNum('stop_delay_s')} /></Field>
         </div>
-        <div class="muted small">{num(s.min_a)} A × {s.phases} Phase{s.phases > 1 ? 'n' : ''} = {power(s.min_a * perAmp)} Mindestleistung, höchstens {power(s.max_a * perAmp)}.</div>
+        </details>
       </Card>
 
       <Card title="Ausfallsicherheit" class="span-2">
-        <p class="muted">Fällt Sonnenwerk aus, soll die Wallbox weiterladen wie bisher. Dafür setzt die App bei jedem Beenden und ohne angestecktes Auto den Rückfallstrom, stoppt nie eine Ladesitzung (pausiert nur mit Strom unter 6 A) und setzt den Kommunikations-Timeout der Wallbox.</p>
-        <div class="form-grid">
-          <Field label="Rückfallstrom (A)" hint="Was die Wallbox ohne App nutzt"><input type="number" min="6" max="32" value={s.fallback_a} onChange={(e) => save({ fallback_a: Number(e.currentTarget.value) })} /></Field>
-          <Field label="Kommunikations-Timeout (s)" hint="ABB-Register 4106h, 10 bis 65535"><input type="number" min="10" max="65535" value={s.comm_timeout_s} onChange={(e) => save({ comm_timeout_s: Number(e.currentTarget.value) })} /></Field>
-          <Field label="Wiederholung (s)" hint="Vorgabe regelmäßig neu schreiben"><input type="number" min="5" max="600" value={s.heartbeat_s} onChange={(e) => save({ heartbeat_s: Number(e.currentTarget.value) })} /></Field>
-        </div>
-        <Tests data={data} reload={reload} />
+        <p class="muted">Fällt Sonnenwerk aus, lädt die Wallbox weiter wie bisher. {s.fallback_verified ? 'Der Rückfalltest ist bestanden.' : 'Der Rückfalltest steht noch aus, deshalb pausiert die App nie.'}</p>
+        <details class="expert">
+          <summary>Für Fachleute</summary>
+          <p class="muted small">Die App stoppt nie eine Ladesitzung, sie pausiert nur mit einer Stromgrenze unter 6 A (und das erst nach bestandenem Rückfalltest). Ohne Auto und bei jedem Beenden schreibt sie den Rückfallstrom. Sie setzt den Kommunikations-Timeout der Wallbox und schreibt die Vorgabe regelmäßig neu.</p>
+          <div class="form-grid">
+            <Field label="Rückfallstrom (A)" hint="Was die Wallbox ohne App nutzt, 6 bis 32"><input type="number" min="6" max="32" value={s.fallback_a} onChange={saveNum('fallback_a')} /></Field>
+            <Field label="Kommunikations-Timeout (s)" hint="10 bis 65535"><input type="number" min="10" max="65535" value={s.comm_timeout_s} onChange={saveNum('comm_timeout_s')} /></Field>
+            <Field label="Vorgabe erneuern alle (s)" hint="höchstens der halbe Timeout"><input type="number" min="5" max="600" value={s.heartbeat_s} onChange={saveNum('heartbeat_s')} /></Field>
+          </div>
+          <Tests data={data} reload={reload} />
+        </details>
       </Card>
 
       <Card title="Ladevorgänge" class="span-2">
@@ -141,12 +161,16 @@ function Tests({ data, reload }) {
     try {
       await api('/api/charging/test', { method: 'POST', body: { kind, amps: kind === 'current' ? amps : null, duration: dur } })
       reload()
+      const poll = setInterval(async () => {
+        const d = await api('/api/charging').catch(() => null)
+        if (d) { reload(); if (!d.state.test) clearInterval(poll) }
+      }, 3000)
     } catch (e) { setErr(e.message) }
   }
   return (
     <details class="tests">
       <summary>Tests an der Wallbox (kurz, mit Rückstellung)</summary>
-      <p class="muted small">Für die Inbetriebnahme an den echten Geräten: Jeder Test liest vorher den Zustand, schreibt kurz und stellt danach den vorherigen Stand wieder her.</p>
+      <p class="muted small">Für die Inbetriebnahme an den echten Geräten: Jeder Test liest vorher den Zustand, schreibt kurz und stellt danach den vorherigen Stand wieder her. Der Rückfalltest pausiert das Auto kurz, schweigt bis zum Timeout und prüft, ob die Wallbox von selbst wieder lädt.</p>
       <div class="form-grid">
         <Field label="Teststrom (A)"><input type="number" min="0" max="32" value={amps} onInput={(e) => setAmps(Number(e.currentTarget.value))} /></Field>
         <Field label="Dauer (s)"><input type="number" min="10" max="600" value={dur} onInput={(e) => setDur(Number(e.currentTarget.value))} /></Field>
@@ -158,7 +182,7 @@ function Tests({ data, reload }) {
       {err && <Notice kind="error">{err}</Notice>}
       {[running, ...(data?.tests || [])].filter(Boolean).slice(0, 3).map((t) => (
         <div class="test-log">
-          <b>{t.kind === 'fallback' ? 'Rückfalltest' : `Stromtest ${num(t.amps, 1)} A`}</b> {t.result ? `– ${t.result}` : '– läuft …'}
+          <b>{t.kind === 'fallback' ? 'Rückfalltest' : `Stromtest ${num(t.amps, 1)} A`}</b> {t.result ? `– ${t.result}` : `– läuft … (${t.kind === 'fallback' ? 'etwa 1 bis 2 Minuten' : `${t.duration} s`})`}
           <ul>{t.log.map((l) => <li><span class="muted">{new Date(l.ts * 1000).toLocaleTimeString('de-DE')}</span> {l.text}</li>)}</ul>
         </div>
       ))}

@@ -78,8 +78,11 @@ class Stats:
             savings += max(0.0, (d.get("pv_wh") or 0) - (d.get("export_wh") or 0)) / 1000 * fixed
             ev_grid = max(0.0, (d.get("ev_wh") or 0) - (d.get("ev_pv_wh") or 0) - (d.get("ev_bat_wh") or 0)) / 1000
             ev_cost += ev_grid * fixed + ((d.get("ev_pv_wh") or 0) + (d.get("ev_bat_wh") or 0)) / 1000 * feed
+        base = float(tariff.get("monthly_base_eur") or 0) * max(0, end - start) / 86400 / 30.4375
         return {
             "import_cost_eur": round(cost, 2),
+            "base_cost_eur": round(base, 2),
+            "prices_available": bool(prices),
             "feedin_revenue_eur": round(revenue, 2),
             "savings_eur": round(savings, 2),
             "benefit_eur": round(savings + revenue, 2),
@@ -136,7 +139,11 @@ class Stats:
         buckets = []
         for key, rs in groups.items():
             t = _sum(rs)
-            buckets.append({"key": key, "label": label(key), **t, "pv_peak_w": max((r["pv_peak_w"] or 0) for r in rs), "days": len(rs), **kpis(t)})
+            b_start, b_end = self._bucket_bounds(key, group)
+            buckets.append({
+                "key": key, "label": label(key), **t, "pv_peak_w": max((r["pv_peak_w"] or 0) for r in rs), "days": len(rs), **kpis(t),
+                "finance": self.finance(b_start, b_end, rs),
+            })
         inv: dict[str, dict[str, float]] = {}
         for r in self.db.query("SELECT day, device, energy_wh FROM inverter_daily WHERE day >= ? AND day < ?", (first, last_excl)):
             k = group_key(r["day"], group)
@@ -156,6 +163,15 @@ class Stats:
             "finance": self.finance(start, end, rows),
             "peak_w": max((r["pv_peak_w"] or 0) for r in rows) if rows else None,
         }
+
+    def _bucket_bounds(self, key: str, group: str) -> tuple[int, int]:
+        if group == "day":
+            return day_bounds(key, self.zone)
+        if group == "month":
+            y, m = map(int, key.split("-"))
+            return day_bounds(f"{y}-{m:02d}-01", self.zone)[0], day_bounds(f"{y + (m == 12)}-{(m % 12) + 1:02d}-01", self.zone)[0]
+        y = int(key)
+        return day_bounds(f"{y}-01-01", self.zone)[0], day_bounds(f"{y + 1}-01-01", self.zone)[0]
 
     def month(self, month: str) -> dict[str, Any]:
         y, m = map(int, month.split("-"))

@@ -6,7 +6,7 @@ from sonnenwerk.config import Config
 
 def make(tmp_path, **kw):
     cfg = Config(data_dir=str(tmp_path), simulation=True, fetch_prices=False, **kw)
-    return TestClient(create_app(cfg, start_engine=False))
+    return TestClient(create_app(cfg, start_engine=False), headers={"X-Sonnenwerk": "1"})
 
 
 def test_health_and_settings(tmp_path):
@@ -55,3 +55,51 @@ def test_oidc_requires_login(tmp_path):
         assert c.get("/health").status_code == 200
         r = c.get("/", follow_redirects=False)
         assert r.status_code in (302, 307) and "/auth/login" in r.headers["location"]
+
+
+def test_csrf_header_required(tmp_path):
+    cfg = Config(data_dir=str(tmp_path), simulation=True, fetch_prices=False)
+    with TestClient(create_app(cfg, start_engine=False)) as c:
+        assert c.post("/api/system/retention").status_code == 403
+        assert c.put("/api/charging", json={"mode": "now"}).status_code == 403
+        assert c.get("/api/charging").status_code == 200
+
+
+def test_settings_types_are_checked(tmp_path):
+    with make(tmp_path) as c:
+        assert c.put("/api/charging", json={"fallback_a": 3}).status_code == 400
+        assert c.put("/api/charging", json={"fallback_a": "16"}).status_code == 400
+        assert c.put("/api/charging", json={"voltage": 0}).status_code == 400
+        assert c.put("/api/charging", json={"fallback_verified": True}).status_code == 400
+        assert c.put("/api/charging", json={"mode": "off"}).status_code == 409  # not verified yet
+        assert c.put("/api/settings/tariff", json="billig").status_code == 400
+        assert c.put("/api/settings/tariff", json={"import_ct": "30"}).status_code == 400
+        assert c.put("/api/settings/retention", json=[1]).status_code == 400
+        assert c.put("/api/settings/devices", json=[{"id": "x", "kind": "sma_inverter", "port": "502"}]).status_code == 400
+        assert c.put("/api/settings/devices", json=["x"]).status_code == 400
+        assert c.get("/api/history/year?year=0").status_code == 422
+
+
+def test_write_test_refused_without_wallbox_and_not_stuck(tmp_path):
+    with make(tmp_path) as c:
+        r = c.post("/api/charging/test", json={"kind": "current", "amps": 8, "duration": 10})
+        assert r.status_code == 409
+        assert c.get("/api/charging").json()["state"]["test"] is None
+
+
+def test_oidc_incomplete_refuses_to_start(tmp_path):
+    import pytest
+
+    with pytest.raises(SystemExit):
+        create_app(Config(data_dir=str(tmp_path), auth_mode="oidc", fetch_prices=False), start_engine=False)
+
+
+def test_notify_error_hides_token():
+    import httpx
+
+    from sonnenwerk.notify import _safe_error
+
+    req = httpx.Request("POST", "https://api.telegram.org/botSECRET/sendMessage")
+    exc = httpx.HTTPStatusError("bad for url https://api.telegram.org/botSECRET/sendMessage", request=req, response=httpx.Response(401, request=req))
+    assert "SECRET" not in _safe_error(exc)
+    assert "SECRET" not in _safe_error(RuntimeError("x https://api.telegram.org/botSECRET/y"))

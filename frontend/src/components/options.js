@@ -13,10 +13,11 @@ export function dayOption(day, { compact = false } = {}) {
     { name: 'Erzeugung', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.35 }, lineStyle: { width: 1.5 }, color: COLORS.pv, data: pts.map((p) => [x(p), kw(p.pv_w)]) },
     { name: 'Verbrauch', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 2 }, color: t.load, data: pts.map((p) => [x(p), kw(p.load_w)]) },
     { name: 'Netzbezug', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.18 }, lineStyle: { width: 1 }, color: COLORS.import, data: pts.map((p) => [x(p), kw(p.import_w)]) },
-    { name: 'Einspeisung', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1, type: 'dashed' }, color: COLORS.export, data: pts.map((p) => [x(p), kw(-p.export_w)]) },
-    { name: 'Batterie', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.18 }, lineStyle: { width: 1 }, color: COLORS.charge, data: pts.map((p) => [x(p), kw((p.bat_discharge_w || 0) - (p.bat_charge_w || 0))]) },
+    { name: 'Einspeisung', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5, type: 'dashed' }, color: COLORS.export, data: pts.map((p) => [x(p), kw(p.export_w)]) },
+    { name: 'Batterie laden', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.charge, data: pts.map((p) => [x(p), kw(p.bat_charge_w || 0)]) },
+    { name: 'Batterie entladen', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.15 }, lineStyle: { width: 1.5 }, color: COLORS.discharge, data: pts.map((p) => [x(p), kw(p.bat_discharge_w || 0)]) },
     { name: 'Auto', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.ev, data: pts.map((p) => [x(p), kw(p.ev_w)]) },
-    { name: 'Ladezustand', type: 'line', yAxisIndex: 1, smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5, type: 'dotted' }, color: COLORS.soc, data: pts.map((p) => [x(p), p.soc]) },
+    { name: 'Ladezustand', type: 'line', yAxisIndex: 1, smooth: 0.3, showSymbol: false, lineStyle: { width: 2, type: 'dashed' }, color: t.soc, data: pts.map((p) => [x(p), p.soc]) },
   ]
   const start = day?.key ? new Date(day.key + 'T00:00:00').getTime() : undefined
   return {
@@ -31,7 +32,7 @@ export function dayOption(day, { compact = false } = {}) {
         const head = ts.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
         return `<b>${head} Uhr</b><br/>` + items.map((i) => {
           const v = i.value[1]
-          const txt = i.seriesName === 'Ladezustand' ? `${num(v)} %` : `${num(Math.abs(v), 2)} kW`
+          const txt = i.seriesName === 'Ladezustand' ? `${num(v)} %` : `${num(v, 2)} kW`
           return `${i.marker} ${i.seriesName}: ${txt}`
         }).join('<br/>')
       },

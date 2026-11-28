@@ -1,12 +1,15 @@
 """Device drivers: SMA Sunny Boy, SMA Sunny Boy Storage (with grid values), ABB Terra AC.
 
-SMA registers from the SMA Modbus documentation (unit ID 3, read with FC 3):
+SMA registers from the SMA Modbus documentation (unit ID 3; the Sunny Boys at the site
+answer FC 4, input registers, which is the default here; FC 3 reads the same values):
   30201 U32 Zustand (35 Fehler, 303 Aus, 307 Ok, 455 Warnung)
   30529 U32 Gesamtertrag Wh        30535 U32 Tagesertrag Wh
   30769/30957 S32 DC-Strom A/B mA   30771/30959 S32 DC-Spannung A/B 0.01 V
   30773/30961 S32 DC-Leistung A/B W 30775 S32 AC-Leistung W
   30783 U32 Netzspannung L1 0.01 V  30803 U32 Netzfrequenz 0.01 Hz
   30953 S32 Innentemperatur 0.1 °C
+  30865/30867 S32 Netzbezug/Einspeisung W, 30581/30583 U32 Zähler Wh (vom Sunny Home
+  Manager, auf der Anlage von beiden Sunny Boys gemeldet; Option `grid_meter`)
 Storage:
   30845 U32 Ladezustand %           30849 S32 Batterietemperatur 0.1 °C
   30851 U32 Batteriespannung 0.01 V 30843 S32 Batteriestrom mA
@@ -31,7 +34,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import asyncio
+import logging
+import socket
+import struct
+
 from .modbus import ModbusDevice, decode, encode_u32
+
+log = logging.getLogger(__name__)
 
 SMA_STATUS = {35: "Fehler", 303: "Aus", 307: "Ok", 455: "Warnung", 16777213: "Nicht verfügbar"}
 ABB_STATES = {
@@ -79,12 +89,23 @@ class DeviceState:
 
 class Driver:
     kind = ""
+    default_fc = 3
+    default_unit = 3
 
     def __init__(self, conf: dict[str, Any]):
         self.conf = conf
         self.id = conf["id"]
         self.name = conf.get("name") or conf["id"]
-        self.conn = ModbusDevice(conf["host"], int(conf.get("port", 502)), int(conf.get("unit", 3)))
+        # writes to this device need its own switch on top of SONNENWERK_CONTROL; real
+        # devices start with it off until the write test passed (Option B)
+        self.writes_allowed = bool(conf.get("allow_writes", False))
+        self.conn = ModbusDevice(
+            conf["host"],
+            int(conf.get("port", 502)),
+            int(conf.get("unit", self.default_unit)),
+            transport=conf.get("transport") or "tcp",
+            read_fc=int(conf.get("function") or self.default_fc),
+        )
         self.state = DeviceState(self.id, self.name, self.kind)
 
     async def _get(self, address: int, kind: str) -> int | None:
@@ -100,7 +121,8 @@ class Driver:
         except Exception as exc:
             self.state.online = False
             self.state.last_error = str(exc)
-            self.conn.close()
+            if self.conn is not None:
+                self.conn.close()
         else:
             self.state.values = values
             self.state.online = True
@@ -112,12 +134,29 @@ class Driver:
         self.conn.close()
 
 
+class SmaDriver(Driver):
+    async def _grid(self) -> dict[str, Any]:
+        """Grid values of the Sunny Home Manager, which the Sunny Boys at the site relay
+        (verified 28.11.: both inverters report the same values)."""
+        g = self._get
+        imp, exp = await g(30865, "S32"), await g(30867, "S32")
+        if imp is None and exp is None:
+            return {}
+        return {
+            "grid_import_w": max(0, imp or 0),
+            "grid_export_w": max(0, exp or 0),
+            "grid_import_total_wh": await g(30581, "U32"),
+            "grid_export_total_wh": await g(30583, "U32"),
+        }
+
+
 def _scale(value: int | None, factor: float) -> float | None:
     return None if value is None else value * factor
 
 
-class SmaInverter(Driver):
+class SmaInverter(SmaDriver):
     kind = "sma_inverter"
+    default_fc = 4
 
     async def poll(self) -> dict[str, Any]:
         g = self._get
@@ -138,11 +177,12 @@ class SmaInverter(Driver):
             "temperature_c": _scale(await g(30953, "S32"), 0.1),
             "status_code": status,
             "status": SMA_STATUS.get(status or 0, str(status)),
+            **(await self._grid() if self.conf.get("grid_meter") else {}),
         }
 
-
-class SmaStorage(Driver):
+class SmaStorage(SmaDriver):
     kind = "sma_storage"
+    default_fc = 4
 
     async def poll(self) -> dict[str, Any]:
         g = self._get
@@ -160,17 +200,27 @@ class SmaStorage(Driver):
             "status": SMA_STATUS.get(status or 0, str(status)),
         }
         # grid values measured by the Sunny Home Manager, relayed by the storage inverter
-        values["grid_import_w"] = max(0, await g(30865, "S32") or 0)
-        values["grid_export_w"] = max(0, await g(30867, "S32") or 0)
-        values["grid_import_total_wh"] = await g(30581, "U32")
-        values["grid_export_total_wh"] = await g(30583, "U32")
+        values.update(await self._grid())
         return values
 
 
 class AbbTerraAC(Driver):
+    """Register map "abb_v1.7" (ABB Terra AC Modbus communication v1.7). The gateway at
+    der Anlage answers on another map (Exception 02 at 4000h); a further map is added here as
+    a new value of `register_map` once the model is known, and until then the driver reports
+    the device as not readable instead of guessing."""
+
     kind = "abb_terra_ac"
+    default_unit = 1
+    MAPS = ("abb_v1.7",)
+
+    def __init__(self, conf: dict[str, Any]):
+        super().__init__(conf)
+        self.register_map = conf.get("register_map") or "abb_v1.7"
 
     async def poll(self) -> dict[str, Any]:
+        if self.register_map not in self.MAPS:
+            raise RuntimeError(f"Registerkarte {self.register_map} nicht unterstützt")
         w = await self.conn.read(0x4006, 0x1A)  # 4006h..401Fh, contiguous
 
         def u32(addr: int) -> int:
@@ -215,11 +265,126 @@ class AbbTerraAC(Driver):
         await self.conn.write(ABB_REG_TIMEOUT, [max(10, min(65535, int(seconds)))])
 
 
-DRIVERS = {cls.kind: cls for cls in (SmaInverter, SmaStorage, AbbTerraAC)}
+SPEEDWIRE_GROUP = "239.12.255.254"
+SPEEDWIRE_PORT = 9522
+
+
+def parse_speedwire(data: bytes) -> dict[str, Any] | None:
+    """SMA Energy Meter / Sunny Home Manager 2.0 datagram (Speedwire, protocol 0x6069).
+    OBIS entries from byte 28: channel, index, type, tariff, then a U32 (type 4, current
+    value in 0.1 W) or U64 (type 8, counter in Ws)."""
+    if len(data) < 28 or data[:4] != b"SMA\0":
+        return None
+    if struct.unpack(">H", data[16:18])[0] != 0x6069:
+        return None
+    serial = struct.unpack(">I", data[20:24])[0]
+    end = min(len(data), 16 + struct.unpack(">H", data[12:14])[0])
+    values: dict[tuple[int, int], int] = {}
+    pos = 28
+    while pos + 4 <= end:
+        channel, index, typ, _tariff = data[pos:pos + 4]
+        pos += 4
+        if typ == 4 and pos + 4 <= end:
+            values[(index, 4)] = struct.unpack(">I", data[pos:pos + 4])[0]
+            pos += 4
+        elif typ == 8 and pos + 8 <= end:
+            values[(index, 8)] = struct.unpack(">Q", data[pos:pos + 8])[0]
+            pos += 8
+        elif channel == 144:  # software version, 4 bytes
+            pos += 4
+        else:
+            break
+    if (1, 4) not in values or (2, 4) not in values:
+        return None
+    return {
+        "serial": serial,
+        "grid_import_w": values[(1, 4)] / 10,
+        "grid_export_w": values[(2, 4)] / 10,
+        "grid_import_total_wh": values[(1, 8)] / 3600 if (1, 8) in values else None,
+        "grid_export_total_wh": values[(2, 8)] / 3600 if (2, 8) in values else None,
+    }
+
+
+class _SpeedwireProtocol(asyncio.DatagramProtocol):
+    def __init__(self, sink: "SmaEnergyMeter"):
+        self.sink = sink
+
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        self.sink.received(data, addr[0])
+
+
+class SmaEnergyMeter(Driver):
+    """Grid import/export from a Sunny Home Manager 2.0 or SMA Energy Meter. They have no
+    Modbus; they send Speedwire datagrams about once per second, by multicast in the LAN
+    (does not cross the VPN tunnel) or by unicast to configured addresses. This driver
+    listens on UDP 9522 (`port`), optionally joins the multicast group, and accepts only the
+    serial number in `serial` (and the sender `host`, if given)."""
+
+    kind = "sma_energy_meter"
+    STALE_S = 10.0
+
+    def __init__(self, conf: dict[str, Any]):
+        self.conf = conf
+        self.id = conf["id"]
+        self.name = conf.get("name") or conf["id"]
+        self.writes_allowed = False
+        self.state = DeviceState(self.id, self.name, self.kind)
+        self.listen_port = int(conf.get("port") or SPEEDWIRE_PORT)
+        self.serial = int(conf["serial"]) if str(conf.get("serial") or "").isdigit() else None
+        self.sender = conf.get("host") or ""
+        self.multicast = bool(conf.get("multicast", True))
+        self._transport: asyncio.DatagramTransport | None = None
+        self._last: dict[str, Any] | None = None
+        self._last_ts = 0.0
+        self.conn = None
+
+    def received(self, data: bytes, sender: str) -> None:
+        if self.sender and sender != self.sender:
+            return
+        parsed = parse_speedwire(data)
+        if parsed is None or (self.serial is not None and parsed["serial"] != self.serial):
+            return
+        self._last, self._last_ts = parsed, time.time()
+
+    async def _listen(self) -> None:
+        loop = asyncio.get_running_loop()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("0.0.0.0", self.listen_port))
+        if self.multicast:
+            try:
+                mreq = struct.pack("4s4s", socket.inet_aton(SPEEDWIRE_GROUP), socket.inet_aton("0.0.0.0"))
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+            except OSError as exc:
+                log.info("Speedwire-Multicast nicht verfügbar (%s), nur Unicast", exc)
+        self._transport, _ = await loop.create_datagram_endpoint(lambda: _SpeedwireProtocol(self), sock=sock)
+
+    async def poll(self) -> dict[str, Any]:
+        if self._transport is None:
+            await self._listen()
+        if self._last is None or time.time() - self._last_ts > self.STALE_S:
+            raise RuntimeError(f"keine Speedwire-Daten auf UDP {self.listen_port}")
+        return dict(self._last)
+
+    def close(self) -> None:
+        if self._transport is not None:
+            self._transport.close()
+            self._transport = None
+
+
+DRIVERS = {cls.kind: cls for cls in (SmaInverter, SmaStorage, AbbTerraAC, SmaEnergyMeter)}
+DRIVER_LABELS = {
+    "sma_inverter": "SMA Wechselrichter",
+    "sma_storage": "SMA Batteriewechselrichter",
+    "sma_energy_meter": "SMA Home Manager / Energy Meter (Speedwire)",
+    "abb_terra_ac": "ABB Terra AC Wallbox",
+}
 
 
 def make_driver(conf: dict[str, Any]) -> Driver | None:
     cls = DRIVERS.get(conf.get("kind", ""))
-    if cls is None or not conf.get("enabled", True) or not conf.get("host"):
+    if cls is None or not conf.get("enabled", True):
+        return None
+    if cls is not SmaEnergyMeter and not conf.get("host"):
         return None
     return cls(conf)

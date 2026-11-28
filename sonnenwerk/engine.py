@@ -13,7 +13,7 @@ from typing import Any
 from .config import Config
 from .controller import MODES, ChargeController
 from .db import ENERGY_FIELDS, Database
-from .devices import AbbTerraAC, Driver, SmaInverter, SmaStorage, make_driver
+from .devices import AbbTerraAC, Driver, SmaEnergyMeter, SmaInverter, SmaStorage, make_driver
 from .energy import Accumulator
 from .notify import Notifier
 from .prices import fetch_prices, household_ct
@@ -43,9 +43,13 @@ class Engine:
         self.source = "sim" if config.simulation else "live"
         self.drivers: list[Driver] = []
         self.accumulator = Accumulator(db, self.zone, self.source)
-        self.controller = ChargeController(lambda: self.settings.get("charging"), self.event)
+        self.controller = ChargeController(
+            lambda: self.settings.get("charging"), self.event, db=db, on_fallback_result=self._fallback_result
+        )
         self.controller.enabled = config.control_enabled
-        self.controller.storage_control = True
+        self.shutting_down = False
+        self.started_at: float | None = None
+        self._bg: set[asyncio.Task] = set()
         self.notifier = Notifier(config, lambda: self.settings.get("notifications"))
         self.stats = Stats(db, self.zone, lambda: self.settings.get("tariff"))
         self.live: dict[str, Any] = {}
@@ -68,7 +72,13 @@ class Engine:
         if key == "devices":
             self._rebuild = True
 
-    def _build_drivers(self) -> None:
+    def _fallback_result(self, passed: bool) -> None:
+        self.settings.set("charging", {"fallback_verified": passed})
+
+    async def _build_drivers(self) -> None:
+        if self.drivers:
+            # leave the old devices as they were without the app before replacing them
+            await self.controller.restore()
         for d in self.drivers:
             d.close()
         self.drivers = [d for d in (make_driver(c) for c in self.settings.get("devices")) if d is not None]
@@ -78,6 +88,7 @@ class Engine:
         self._rebuild = False
 
     async def start(self) -> None:
+        self.started_at = time.time()
         self._resume_session()
         self.tasks = [
             asyncio.create_task(self._poll_loop(), name="poll"),
@@ -93,22 +104,29 @@ class Engine:
                 await t
             except (asyncio.CancelledError, Exception):
                 pass
-        self.accumulator.flush()
+        self.shutting_down = True
         await self.controller.restore()
+        self.accumulator.flush()
         for d in self.drivers:
             d.close()
 
     # --- events -------------------------------------------------------------------------
-    async def event(self, level: str, category: str, message: str, device: str | None = None, notify: bool = True) -> None:
+    async def event(self, level: str, category: str, message: str, device: str | None = None, notify: bool = True, source: str | None = None) -> None:
         self.db.execute(
             "INSERT INTO events (ts, level, category, device, message, source) VALUES (?,?,?,?,?,?)",
-            (int(time.time()), level, category, device, message, self.source),
+            (int(time.time()), level, category, device, message, source or self.source),
         )
         log.info("Ereignis [%s] %s: %s", level, category, message)
         rule = EVENT_RULES.get(category)
         if notify and rule:
             subject = message if len(message) < 70 else message[:67] + "…"
-            asyncio.create_task(self.notifier.notify(rule, subject, message))
+            self.background(self.notifier.notify(rule, subject, message))
+
+    def background(self, coro) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
+        return task
 
     # --- polling ------------------------------------------------------------------------
     async def _poll_loop(self) -> None:
@@ -122,21 +140,26 @@ class Engine:
 
     async def poll_once(self, now: float | None = None) -> dict[str, Any]:
         if self._rebuild:
-            self._build_drivers()
-        now = now or time.time()
+            await self._build_drivers()
+        now = time.time() if now is None else now
         silenced = now < self.controller.silence_wallbox_until or self.controller.state.test is not None
         active = [d for d in self.drivers if not (silenced and isinstance(d, AbbTerraAC))]
         await asyncio.gather(*(d.update() for d in active))
-        await self._device_events()
         snap = self._snapshot(now)
-        if snap["has_data"]:
-            closed = self.accumulator.add(now, snap)
-            if closed is not None:
-                self._today_cache = None
+        # the control loop runs first and on its own: bookkeeping errors (database, events)
+        # must never stop it
         await self.controller.tick(snap, now)
         snap["control"] = self.controller.state.as_dict()
-        await self._ev_tracking(snap, now)
-        snap["today"] = self.today_totals()
+        for step in (self._device_events, lambda: self._book(snap, now), lambda: self._ev_tracking(snap, now)):
+            try:
+                await step()
+            except Exception:
+                log.exception("Verbuchen fehlgeschlagen")
+        try:
+            snap["today"] = self.today_totals()
+        except Exception:
+            log.exception("Tageswerte nicht lesbar")
+            snap["today"] = {}
         self.live = snap
         self.history.append({k: snap[k] for k in ("ts", "pv_w", "load_w", "import_w", "export_w", "bat_charge_w", "bat_discharge_w", "ev_w", "soc")})
         for q in list(self.subscribers):
@@ -144,16 +167,22 @@ class Engine:
                 q.put_nowait(snap)
         return snap
 
+    async def _book(self, snap: dict[str, Any], now: float) -> None:
+        if snap["has_data"]:
+            self.accumulator.add(now, snap)
+
     def _snapshot(self, now: float) -> dict[str, Any]:
         inverters: dict[str, Any] = {}
         counters: dict[str, float | None] = {}
-        storage = wallbox = None
+        storage = wallbox = meter = inverter_grid = None
         for d in self.drivers:
             v = d.state.values if d.state.online else None
             if isinstance(d, SmaInverter):
                 inverters[d.id] = {"name": d.name, "online": d.state.online, "power_w": (v or {}).get("power_w", 0), "day_wh": (v or {}).get("day_wh"), "values": v}
                 if v:
                     counters["inv_total:" + d.id] = v.get("total_wh")
+                    if inverter_grid is None and "grid_import_w" in v:
+                        inverter_grid = v
             elif isinstance(d, SmaStorage):
                 storage = v
                 if v:
@@ -163,9 +192,16 @@ class Engine:
                     counters["bat_discharge_total_wh"] = v.get("discharge_total_wh")
             elif isinstance(d, AbbTerraAC):
                 wallbox = v
+            elif isinstance(d, SmaEnergyMeter):
+                meter = v
+        # grid values: relayed by an inverter, else energy meter (Speedwire), else storage
+        grid = next((g for g in (inverter_grid, meter, storage) if g is not None and "grid_import_w" in g), None)
+        if grid is not None:
+            counters["grid_import_total_wh"] = grid.get("grid_import_total_wh")
+            counters["grid_export_total_wh"] = grid.get("grid_export_total_wh")
         pv = float(sum(i["power_w"] or 0 for i in inverters.values()))
-        imp = float((storage or {}).get("grid_import_w", 0) or 0)
-        exp = float((storage or {}).get("grid_export_w", 0) or 0)
+        imp = float((grid or {}).get("grid_import_w", 0) or 0)
+        exp = float((grid or {}).get("grid_export_w", 0) or 0)
         charge = float((storage or {}).get("charge_w", 0) or 0)
         discharge = float((storage or {}).get("discharge_w", 0) or 0)
         ev = float((wallbox or {}).get("power_w", 0) or 0)
@@ -173,7 +209,12 @@ class Engine:
         return {
             "ts": now,
             "simulation": self.config.simulation,
-            "has_data": storage is not None or any(i["online"] for i in inverters.values()),
+            "has_data": storage is not None or meter is not None or any(i["online"] for i in inverters.values()),
+            # without grid or battery values the house consumption is incomplete: the UI
+            # marks it, and it is booked as measured anyway (the best available value)
+            "grid_known": grid is not None,
+            "battery_known": storage is not None,
+            "load_estimated": grid is None or (storage is None and self._storage_configured()),
             "pv_w": round(pv, 1),
             "import_w": imp,
             "export_w": exp,
@@ -191,7 +232,18 @@ class Engine:
             "counters": counters,
             "devices": [d.state.as_dict() for d in self.drivers],
             "price_ct": self.current_price_ct(now),
+            "price_kind": self.price_kind(now),
         }
+
+    def _storage_configured(self) -> bool:
+        return any(isinstance(d, SmaStorage) for d in self.drivers)
+
+    def price_kind(self, now: float) -> str:
+        """fixed (own tariff), exchange (day-ahead price available) or fallback (no price)."""
+        if self.settings.get("tariff")["import_mode"] == "fixed":
+            return "fixed"
+        row = self.db.one("SELECT ts FROM prices WHERE ts <= ? ORDER BY ts DESC LIMIT 1", (int(now),))
+        return "exchange" if row and now - row["ts"] < 3600 else "fallback"
 
     def current_price_ct(self, now: float) -> float:
         row = self.db.one("SELECT eur_mwh, ts FROM prices WHERE ts <= ? ORDER BY ts DESC LIMIT 1", (int(now),))
@@ -332,7 +384,8 @@ class Engine:
                 soc = (self.live or {}).get("soc")
                 if soc is not None and soc >= 100 and self.battery_full_day != day:
                     self.battery_full_day = day
-                    await self.event("info", "battery_full", f"Batterie ist voll ({now:%H:%M} Uhr)", "sbs37")
+                    storage = next((d for d in self.drivers if isinstance(d, SmaStorage)), None)
+                    await self.event("info", "battery_full", f"Batterie ist voll ({now:%H:%M} Uhr)", storage.id if storage else None)
             except Exception:
                 log.exception("Tagesaufgaben fehlgeschlagen")
 

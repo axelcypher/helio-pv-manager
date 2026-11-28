@@ -1,4 +1,8 @@
-"""Modbus TCP access with value decoding (big-endian words, SMA/ABB NaN conventions)."""
+"""Modbus access with value decoding (big-endian words, SMA/ABB NaN conventions).
+
+Transports: "tcp" (Modbus TCP, MBAP header) and "rtu_over_tcp" (RTU frames with CRC
+tunnelled through a TCP socket, as serial-to-Ethernet gateways like the RS485
+at the wallbox do). Reads use FC 3 (holding) or FC 4 (input registers) per device."""
 
 from __future__ import annotations
 
@@ -6,7 +10,10 @@ import asyncio
 import logging
 from typing import Sequence
 
+from pymodbus import FramerType
 from pymodbus.client import AsyncModbusTcpClient
+
+TRANSPORTS = {"tcp": FramerType.SOCKET, "rtu_over_tcp": FramerType.RTU}
 
 log = logging.getLogger(__name__)
 
@@ -53,11 +60,17 @@ def encode_u32(value: int) -> list[int]:
 class ModbusDevice:
     """One TCP connection to one device; reconnects on the next call after an error."""
 
-    def __init__(self, host: str, port: int, unit: int, timeout: float = 3.0):
+    def __init__(self, host: str, port: int, unit: int, timeout: float = 3.0, transport: str = "tcp", read_fc: int = 3):
+        if transport not in TRANSPORTS:
+            raise ValueError(f"unbekannter Transport {transport}")
+        if read_fc not in (3, 4):
+            raise ValueError("Lesefunktion 3 oder 4")
         self.host = host
         self.port = port
         self.unit = unit
         self.timeout = timeout
+        self.transport = transport
+        self.read_fc = read_fc
         self._client: AsyncModbusTcpClient | None = None
         self._lock = asyncio.Lock()
 
@@ -66,7 +79,7 @@ class ModbusDevice:
             if self._client is not None:
                 self._client.close()
             self._client = AsyncModbusTcpClient(
-                self.host, port=self.port, timeout=self.timeout, retries=1, reconnect_delay=0
+                self.host, port=self.port, framer=TRANSPORTS[self.transport], timeout=self.timeout, retries=1, reconnect_delay=0
             )
             ok = await self._client.connect()
             if not ok:
@@ -79,7 +92,10 @@ class ModbusDevice:
         async with self._lock:
             try:
                 client = await self._ensure()
-                rr = await client.read_holding_registers(address, count=count, device_id=self.unit)
+                if self.read_fc == 4:
+                    rr = await client.read_input_registers(address, count=count, device_id=self.unit)
+                else:
+                    rr = await client.read_holding_registers(address, count=count, device_id=self.unit)
             except ModbusError:
                 raise
             except Exception as exc:  # pymodbus raises ConnectionException, ModbusIOException, ...

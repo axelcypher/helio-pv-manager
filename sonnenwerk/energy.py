@@ -51,6 +51,9 @@ class Accumulator:
         self.source = source
         self.bucket: Bucket | None = None
         self.prev_counters: dict[str, float | None] = {}
+        # the first bucket after a start may continue a bucket flushed by the previous run
+        # (restart inside a five-minute window): its energy is added, not replaced
+        self._first = True
 
     def add(self, ts: float, snap: dict[str, Any]) -> dict[str, Any] | None:
         """Feed one snapshot; returns the closed five-minute row when a bucket ends."""
@@ -134,6 +137,16 @@ class Accumulator:
         energies["ev_pv_wh"], energies["ev_bat_wh"] = split_ev(
             energies["pv_wh"], energies["load_wh"], energies["ev_wh"], energies["bat_discharge_wh"]
         )
+        if self._first:
+            self._first = False
+            prev = self.db.one("SELECT * FROM samples WHERE ts=? AND source=?", (b.start, self.source))
+            if prev:
+                for k in list(energies):
+                    energies[k] += prev.get(k) or 0.0
+                for dev in inv_energy:
+                    old = self.db.one("SELECT energy_wh FROM inverter_samples WHERE ts=? AND device=?", (b.start, dev))
+                    if old and old["energy_wh"]:
+                        inv_energy[dev] += old["energy_wh"]
         row.update({k: round(v, 2) for k, v in energies.items()})
         write_sample(self.db, row, {k: (round(v, 2), b.last_power.get("inv:" + k)) for k, v in inv_energy.items()})
         refresh_day(self.db, local_day(b.start, self.zone), self.zone, peak_pv=b.peak_pv)
@@ -173,22 +186,28 @@ def write_sample(db: Database, row: dict[str, Any], inverters: dict[str, tuple[f
 
 def refresh_day(db: Database, day: str, zone: ZoneInfo, peak_pv: float | None = None) -> None:
     """Recompute a daily row from its five-minute rows. Days that only exist as imported
-    daily values (no five-minute rows) are left alone."""
+    daily values (no five-minute rows) are left alone; an imported daily value is kept until
+    the five-minute rows cover (nearly) the whole day, e.g. on the day of commissioning."""
     start, end = day_bounds(day, zone)
     sums = db.one(
         f"SELECT COUNT(*) AS n, {', '.join(f'COALESCE(SUM({f}),0) AS {f}' for f in ENERGY_FIELDS)}, "
         "MAX(pv_w) AS pv_peak_w, MIN(soc) AS soc_min, MAX(soc) AS soc_max, "
-        "MIN(source) AS source FROM samples WHERE ts >= ? AND ts < ?",
+        "MIN(source) AS source, COUNT(DISTINCT source) AS sources FROM samples WHERE ts >= ? AND ts < ?",
         (start, end),
     )
     if not sums or not sums["n"]:
         return
+    source = "mixed" if sums["sources"] > 1 else (sums["source"] or "live")
+    current = db.one("SELECT source FROM daily WHERE day=?", (day,))
+    if current and current["source"] in ("import", "import_month") and source != "import":
+        if sums["n"] < 0.95 * (end - start) / BUCKET:
+            return
     peak = max(filter(None, (sums["pv_peak_w"], peak_pv)), default=None)
     existing = db.one("SELECT pv_peak_w FROM daily WHERE day=?", (day,))
     if existing and existing["pv_peak_w"] and peak is not None:
         peak = max(peak, existing["pv_peak_w"])
     cols = list(ENERGY_FIELDS) + ["pv_peak_w", "soc_min", "soc_max", "source"]
-    values = [sums[f] for f in ENERGY_FIELDS] + [peak, sums["soc_min"], sums["soc_max"], sums["source"] or "live"]
+    values = [sums[f] for f in ENERGY_FIELDS] + [peak, sums["soc_min"], sums["soc_max"], source]
     db.execute(
         f"INSERT INTO daily (day, {', '.join(cols)}) VALUES (?, {', '.join('?' for _ in cols)}) "
         f"ON CONFLICT(day) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols)}",

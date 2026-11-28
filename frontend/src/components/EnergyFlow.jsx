@@ -2,11 +2,11 @@ import { power, num } from '../format'
 
 // Animated energy flow: sun, house, battery, grid and car around a hub.
 const NODES = {
-  pv: { x: 70, y: 70, label: 'Photovoltaik', color: 'var(--c-pv)' },
-  grid: { x: 330, y: 70, label: 'Netz', color: 'var(--c-grid)' },
-  bat: { x: 70, y: 250, label: 'Batterie', color: 'var(--c-bat)' },
-  ev: { x: 330, y: 250, label: 'Auto', color: 'var(--c-ev)' },
-  home: { x: 200, y: 160, label: 'Haus', color: 'var(--c-home)' },
+  pv: { x: 78, y: 60, label: 'Sonne', color: 'var(--c-pv)' },
+  grid: { x: 322, y: 60, label: 'Netz', color: 'var(--c-grid)' },
+  bat: { x: 78, y: 246, label: 'Batterie', color: 'var(--c-bat)' },
+  ev: { x: 322, y: 246, label: 'Auto', color: 'var(--c-ev)' },
+  home: { x: 200, y: 153, label: 'Haus', color: 'var(--c-home)' },
 }
 
 function Icon({ kind }) {
@@ -51,10 +51,11 @@ export function EnergyFlow({ live }) {
   const exp = live?.export_w || 0
   const max = Math.max(1000, pv, house + ev, imp, exp)
   const soc = live?.soc
+  const batKnown = live ? live.battery_known !== false : true
   const values = {
     pv: power(pv),
     grid: imp > exp ? `${power(imp)} Bezug` : exp > 15 ? `${power(exp)} Einspeisung` : power(0),
-    bat: charge > 15 ? `${power(charge)} laden` : discharge > 15 ? `${power(discharge)} entladen` : 'Ruhe',
+    bat: !batKnown ? 'nicht verfügbar' : charge > 15 ? `${power(charge)} laden` : discharge > 15 ? `${power(discharge)} entladen` : 'Ruhe',
     ev: ev > 15 ? power(ev) : live?.wallbox?.plugged ? 'verbunden' : live?.wallbox ? 'kein Auto' : 'nicht verbunden',
     home: power(house),
   }
@@ -66,7 +67,7 @@ export function EnergyFlow({ live }) {
     return power(house)
   }
   return (
-    <svg viewBox="0 0 400 320" class="energy-flow" role="img" aria-label="Energiefluss">
+    <svg viewBox="0 0 400 334" class="energy-flow" role="img" aria-label="Energiefluss">
       {/* pv -> home, pv -> grid (export), pv -> battery, battery -> home, grid -> home, home -> ev */}
       <Flow from="pv" to="home" watts={pv} color="var(--c-pv)" max={max} />
       <Flow from="home" to="grid" watts={exp} color="var(--c-export)" max={max} />
@@ -76,14 +77,14 @@ export function EnergyFlow({ live }) {
       <Flow from="home" to="ev" watts={ev} color="var(--c-ev)" max={max} />
       {Object.entries(NODES).map(([key, n]) => (
         <g key={key} transform={`translate(${n.x},${n.y})`} class={`node node-${key}`}>
-          <circle r={key === 'home' ? 40 : 34} class="node-ring" style={{ stroke: n.color }} />
+          <circle r={key === 'home' ? 42 : 37} class="node-ring" style={{ stroke: n.color }} />
           {key === 'bat' && soc != null && (
-            <circle r="34" class="node-soc" style={{ stroke: n.color, strokeDasharray: `${(soc / 100) * 213.6} 213.6` }} transform="rotate(-90)" />
+            <circle r="37" class="node-soc" style={{ stroke: n.color, strokeDasharray: `${(soc / 100) * 232.5} 232.5` }} transform="rotate(-90)" />
           )}
-          <g style={{ color: n.color }} transform="translate(0,-9)"><Icon kind={key} /></g>
-          <text y="16" class="node-value">{nodeValue(key)}</text>
-          <text y={key === 'home' ? 58 : 52} class="node-label">{n.label}</text>
-          <text y={key === 'home' ? 72 : 66} class="node-sub">{key === 'bat' ? values.bat : key === 'grid' ? (imp > exp ? 'Bezug' : exp > 15 ? 'Einspeisung' : 'kein Austausch') : key === 'ev' ? (ev > 15 ? 'lädt' : values.ev) : key === 'home' ? 'ohne Auto' : ''}</text>
+          <g style={{ color: n.color }} transform="translate(0,-11)"><Icon kind={key} /></g>
+          <text y="19" class="node-value">{nodeValue(key)}</text>
+          <text y={key === 'home' ? 62 : 57} class="node-label">{n.label}</text>
+          <text y={key === 'home' ? 79 : 75} class="node-sub">{key === 'bat' ? values.bat : key === 'grid' ? (imp > exp ? 'Bezug' : exp > 15 ? 'Einspeisung' : 'kein Austausch') : key === 'ev' ? (ev > 15 ? 'lädt' : values.ev) : key === 'home' ? (live?.load_estimated ? 'geschätzt' : 'ohne Auto') : ''}</text>
         </g>
       ))}
     </svg>

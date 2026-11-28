@@ -33,22 +33,31 @@ FIELD_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
     ("ev", ("wallbox", "e-auto", "elektroauto", "ladestation", "ev charg")),
     ("export", ("netzeinspeisung", "einspeisung", "feed-in", "grid feed")),
     ("import", ("netzbezug", "bezug", "grid consumption", "purchased", "external energy supply")),
-    ("self", ("eigenverbrauch", "self-consumption", "self consumption")),
+    ("self", ("direktverbrauch", "eigenverbrauch", "self-consumption", "self consumption", "direct consumption")),
     ("load", ("gesamtverbrauch", "verbrauch", "consumption", "load")),
     ("pv", ("pv-erzeugung", "pv erzeugung", "erzeugung", "ertrag", "pv generation", "generation", "yield", "pv")),
 ]
 SKIP_PATTERNS = ("quote", "rate", "prozent", "%", "autarkie", "co2", "vermieden", "prognose", "forecast")
+# a column that contains one of these never maps to the field
+EXCLUDE: dict[str, tuple[str, ...]] = {
+    "bat_charge": ("entlad", "discharg"),
+    "load": ("direkt", "eigen", "self", "direct"),
+    "pv": ("prognose", "forecast"),
+}
 
 
 class ImportError_(Exception):
     pass
 
 
-def _num(text: str) -> float | None:
+def _num(text: str, german: bool = False) -> float | None:
+    """German files (';' separated) use '.' only as thousands separator."""
     t = (text or "").strip().replace("\xa0", "").replace(" ", "")
     if not t or t in {"-", "--", "n/a", "NaN"}:
         return None
-    if "," in t and "." in t:
+    if german and "," not in t and re.fullmatch(r"-?\d{1,3}(\.\d{3})+", t):
+        t = t.replace(".", "")
+    elif "," in t and "." in t:
         t = t.replace(".", "").replace(",", ".") if t.rfind(",") > t.rfind(".") else t.replace(",", "")
     elif "," in t:
         t = t.replace(",", ".")
@@ -128,7 +137,7 @@ def detect(content: bytes) -> dict[str, Any]:
         for fld, pats in FIELD_PATTERNS:
             if fld in used:
                 continue
-            if any(p in low for p in pats):
+            if any(p in low for p in pats) and not any(x in low for x in EXCLUDE.get(fld, ())):
                 unit = _unit(name)
                 if fld == "soc":
                     mapping[col] = {"field": fld, "header": name, "unit": "%", "factor": 1.0, "energy": False}
@@ -181,11 +190,13 @@ def run_import(db: Database, content: bytes, filename: str, zone: ZoneInfo, comm
         if info["time_col"] is not None and len(r) > info["time_col"]:
             m = re.match(r"^(\d{1,2}):(\d{2})", r[info["time_col"]].strip())
             if m and isinstance(when, date):
-                when = datetime(when.year, when.month, when.day, int(m.group(1)) % 24, int(m.group(2)))
+                hour, minute = int(m.group(1)), int(m.group(2))
+                # "24:00" ends the day: midnight of the next day
+                when = datetime(when.year, when.month, when.day) + timedelta(hours=hour, minutes=minute)
         rec: dict[str, Any] = {"when": when}
         for c in cols:
             if c["col"] < len(r):
-                v = _num(r[c["col"]])
+                v = _num(r[c["col"]], german=info["delimiter"] == ";")
                 if v is not None:
                     rec[c["field"]] = (v * c["factor"], c["energy"])
         records.append(rec)
@@ -202,78 +213,108 @@ def run_import(db: Database, content: bytes, filename: str, zone: ZoneInfo, comm
     return info
 
 
+def _local_ts(when: datetime, zone: ZoneInfo, previous: int | None) -> int:
+    """Local wall time -> epoch. In the repeated hour at the end of summer time the second
+    occurrence (fold=1) is taken once the first one was used."""
+    ts = int(when.replace(tzinfo=zone, fold=0).timestamp())
+    if previous is not None and ts <= previous:
+        later = int(when.replace(tzinfo=zone, fold=1).timestamp())
+        if later > previous:
+            return later
+    return ts
+
+
 def _write(db: Database, kind: str, records: list[dict[str, Any]], zone: ZoneInfo) -> int:
-    written = 0
-    days: set[str] = set()
-    measured = lambda table, key, val: db.one(f"SELECT source FROM {table} WHERE {key}=? AND source != 'import'", (val,))  # noqa: E731
+    measured = lambda table, key, val: db.one(f"SELECT source FROM {table} WHERE {key}=? AND source NOT IN ('import', 'import_month')", (val,))  # noqa: E731
     if kind == "interval":
-        stamps = [r["when"] for r in records if isinstance(r["when"], datetime)]
-        minutes = _interval_minutes(stamps)
-        hours = minutes / 60
-        with db.tx():
-            for rec in records:
-                when = rec["when"]
-                if not isinstance(when, datetime):
-                    continue
-                # Sunny Portal labels an interval by its end time in "Tag" exports
-                start = int(when.replace(tzinfo=zone).timestamp()) - minutes * 60
-                energies = {}
-                for fld in ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev", "self"):
-                    if fld in rec:
-                        v, is_energy = rec[fld]
-                        energies[fld] = v if is_energy else v * hours
-                if "load" not in energies and "self" in energies and "import" in energies:
-                    energies["load"] = energies["self"] + energies["import"]
-                if "load" not in energies and "pv" in energies:
-                    energies["load"] = max(0.0, energies.get("pv", 0) + energies.get("import", 0) + energies.get("bat_discharge", 0) - energies.get("export", 0) - energies.get("bat_charge", 0))
-                # spread over the five-minute buckets it covers
-                parts = max(1, minutes * 60 // BUCKET)
-                for p in range(parts):
-                    ts = start + p * BUCKET
-                    if measured("samples", "ts", ts):
-                        continue
-                    row = {"ts": ts, "source": "import"}
-                    for fld, v in energies.items():
-                        if fld == "self":
-                            continue
-                        row[f"{fld}_wh"] = round(v / parts, 2)
-                        row[f"{fld}_w"] = round(v / parts / (BUCKET / 3600), 1)
-                    if "soc" in rec:
-                        row["soc"] = rec["soc"][0]
-                    ev_pv, ev_bat = split_ev(row.get("pv_wh", 0), row.get("load_wh", 0), row.get("ev_wh", 0), row.get("bat_discharge_wh", 0))
-                    row["ev_pv_wh"], row["ev_bat_wh"] = round(ev_pv, 2), round(ev_bat, 2)
-                    write_sample(db, row)
-                    days.add(local_day(ts, zone))
-                written += 1
-            for day in days:
-                refresh_day(db, day, zone)
-        return written
+        return _write_intervals(db, records, zone, measured)
+    if kind == "month":
+        return _write_months(db, records)
+    written = 0
     with db.tx():
         for rec in records:
             when = rec["when"]
-            if kind == "month":
-                continue  # monthly totals: only accepted when no daily data exists -> stored as first of month
-            day = when.isoformat() if isinstance(when, date) else None
+            day = when.isoformat() if isinstance(when, date) and not isinstance(when, datetime) else None
             if day is None or measured("daily", "day", day):
                 continue
+            # daily values replace a monthly total imported earlier for the same month
+            db.execute("DELETE FROM daily WHERE day=? AND source='import_month'", (day[:8] + "01",))
             vals = {fld: rec[fld][0] for fld in ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev", "self") if fld in rec}
             if "load" not in vals and "self" in vals and "import" in vals:
                 vals["load"] = vals["self"] + vals["import"]
             cols = [f"{k}_wh" for k in vals if k != "self"]
             values = [round(vals[k], 1) for k in vals if k != "self"]
+            if not cols:
+                continue
             db.execute(
                 f"INSERT INTO daily (day, {', '.join(cols + ['source'])}) VALUES (?, {', '.join('?' for _ in cols)}, 'import') "
                 f"ON CONFLICT(day) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols)}, source='import'",
                 [day] + values,
             )
             written += 1
-    if kind == "month":
-        written = _write_months(db, records)
     return written
 
 
+def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo, measured) -> int:
+    stamps = [r["when"] for r in records if isinstance(r["when"], datetime)]
+    minutes = max(1, _interval_minutes(stamps))
+    hours = minutes / 60
+    buckets: dict[int, dict[str, float]] = {}
+    socs: dict[int, float] = {}
+    previous: int | None = None
+    used = 0
+    for rec in records:
+        when = rec["when"]
+        if not isinstance(when, datetime):
+            continue
+        # Sunny Portal labels an interval by its end time in "Tag" exports
+        end_ts = _local_ts(when, zone, previous)
+        previous = end_ts
+        start = end_ts - minutes * 60
+        energies = {}
+        for fld in ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev", "self"):
+            if fld in rec:
+                v, is_energy = rec[fld]
+                energies[fld] = v if is_energy else v * hours
+        if "load" not in energies and "self" in energies and "import" in energies:
+            energies["load"] = energies["self"] + energies["import"]
+        if "load" not in energies and "pv" in energies:
+            energies["load"] = max(0.0, energies.get("pv", 0) + energies.get("import", 0) + energies.get("bat_discharge", 0) - energies.get("export", 0) - energies.get("bat_charge", 0))
+        energies.pop("self", None)
+        used += 1
+        # spread over the five-minute buckets it covers (intervals shorter than five minutes
+        # are summed into their bucket)
+        parts = max(1, minutes * 60 // BUCKET)
+        for p in range(parts):
+            ts = (start + p * BUCKET) // BUCKET * BUCKET
+            acc = buckets.setdefault(ts, {})
+            for fld, v in energies.items():
+                acc[fld] = acc.get(fld, 0.0) + v / parts
+            if "soc" in rec:
+                socs[ts] = rec["soc"][0]
+    days: set[str] = set()
+    with db.tx():
+        for ts, energies in sorted(buckets.items()):
+            if measured("samples", "ts", ts):
+                continue
+            row: dict[str, Any] = {"ts": ts, "source": "import"}
+            for fld, v in energies.items():
+                row[f"{fld}_wh"] = round(v, 2)
+                row[f"{fld}_w"] = round(v / (BUCKET / 3600), 1)
+            if ts in socs:
+                row["soc"] = socs[ts]
+            ev_pv, ev_bat = split_ev(row.get("pv_wh", 0), row.get("load_wh", 0), row.get("ev_wh", 0), row.get("bat_discharge_wh", 0))
+            row["ev_pv_wh"], row["ev_bat_wh"] = round(ev_pv, 2), round(ev_bat, 2)
+            write_sample(db, row)
+            days.add(local_day(ts, zone))
+        for day in days:
+            refresh_day(db, day, zone)
+    return used
+
+
 def _write_months(db: Database, records: list[dict[str, Any]]) -> int:
-    """Monthly totals: stored as one daily row on the 1st, only for months without any days."""
+    """Monthly totals: stored as one daily row on the 1st (source import_month), only for
+    months without any daily rows, so nothing is counted twice."""
     written = 0
     with db.tx():
         for rec in records:
@@ -282,13 +323,18 @@ def _write_months(db: Database, records: list[dict[str, Any]]) -> int:
                 continue
             first = when.replace(day=1)
             nxt = (first + timedelta(days=32)).replace(day=1)
-            if db.one("SELECT 1 AS x FROM daily WHERE day >= ? AND day < ? AND source != 'import'", (first.isoformat(), nxt.isoformat())):
+            if db.one(
+                "SELECT 1 AS x FROM daily WHERE day >= ? AND day < ? AND NOT (day = ? AND source = 'import_month')",
+                (first.isoformat(), nxt.isoformat(), first.isoformat()),
+            ):
                 continue
             vals = {fld: rec[fld][0] for fld in ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev") if fld in rec}
+            if not vals:
+                continue
             cols = [f"{k}_wh" for k in vals]
             db.execute(
-                f"INSERT INTO daily (day, {', '.join(cols + ['source'])}) VALUES (?, {', '.join('?' for _ in cols)}, 'import') "
-                f"ON CONFLICT(day) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols)}, source='import'",
+                f"INSERT INTO daily (day, {', '.join(cols + ['source'])}) VALUES (?, {', '.join('?' for _ in cols)}, 'import_month') "
+                f"ON CONFLICT(day) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols)}, source='import_month'",
                 [first.isoformat()] + [round(v, 1) for v in vals.values()],
             )
             written += 1

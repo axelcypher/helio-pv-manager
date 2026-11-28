@@ -120,6 +120,18 @@ class Notifier:
                 await channel.send(subject, text)
                 results[channel.name] = "ok"
             except Exception as exc:
-                log.warning("Benachrichtigung über %s fehlgeschlagen: %s", channel.name, exc)
-                results[channel.name] = f"Fehler: {exc}"
+                text = _safe_error(exc)
+                log.warning("Benachrichtigung über %s fehlgeschlagen: %s", channel.name, text)
+                results[channel.name] = f"Fehler: {text}"
         return results
+
+
+def _safe_error(exc: Exception) -> str:
+    """Error text without URLs: a Telegram token or Discord webhook is part of the URL."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.HTTPError):
+        return type(exc).__name__
+    import re
+
+    return re.sub(r"https?://\S+", "<URL>", str(exc))[:300]

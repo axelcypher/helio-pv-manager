@@ -54,7 +54,10 @@ def build_router(config: Config) -> APIRouter:
             "name": info.get("name") or info.get("preferred_username") or info.get("email"),
             "email": info.get("email"),
         }
-        return RedirectResponse(request.session.pop("next", "/"))
+        target = request.session.pop("next", "/")
+        if not isinstance(target, str) or not target.startswith("/") or target.startswith("//") or "\\" in target:
+            target = "/"
+        return RedirectResponse(target)
 
     @router.get("/auth/logout")
     async def logout(request: Request):

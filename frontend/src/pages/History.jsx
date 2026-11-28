@@ -2,29 +2,22 @@ import { useMemo, useState } from 'preact/hooks'
 import { useApi } from '../api'
 import { Chart, COLORS } from '../components/Chart'
 import { dayOption, periodOption, inverterDayOption, inverterPeriodOption } from '../components/options'
-import { Card, Stat, Segmented, Ring, Empty } from '../components/ui'
-import { kwh, energy, power, num, eur, dateLong, monthLong, todayIso, shiftDay, shiftMonth } from '../format'
+import { Card, Stat, Ring, Empty } from '../components/ui'
+import { usePeriod, PeriodNav } from '../components/Period'
+import { kwh, energy, power, num, eur, todayIso } from '../format'
 
-const PERIODS = [['day', 'Tag'], ['month', 'Monat'], ['year', 'Jahr'], ['total', 'Gesamt']]
+const SOURCE_TAG = { import: 'importiert', import_month: 'Monatswert importiert', sim: 'simuliert', mixed: 'teils importiert' }
 
 export function History({ live, params }) {
-  const [period, setPeriod] = useState(params.get('p') || 'day')
-  const [day, setDay] = useState(params.get('d') || todayIso())
-  const [month, setMonth] = useState(todayIso().slice(0, 7))
-  const [year, setYear] = useState(Number(todayIso().slice(0, 4)))
-  const path = period === 'day' ? `/api/history/day?date=${day}` : period === 'month' ? `/api/history/month?month=${month}` : period === 'year' ? `/api/history/year?year=${year}` : '/api/history/total'
-  const [data, error] = useApi(path, [], period === 'day' && day === todayIso() ? 60000 : 0)
+  const p = usePeriod(params)
+  const { period, day } = p
+  const [data, error] = useApi(p.path, [], period === 'day' && day === todayIso() ? 60000 : 0)
+  const [settings] = useApi('/api/settings')
+  const site = settings?.settings?.site
   const names = useMemo(() => Object.fromEntries((live?.devices || []).map((d) => [d.id, d.name])), [live?.devices?.length])
   const main = useMemo(() => (data && data.period === period ? (period === 'day' ? dayOption(data) : periodOption(data)) : null), [data, period])
   const inv = useMemo(() => (data && data.period === period ? (period === 'day' ? inverterDayOption(data, names) : inverterPeriodOption(data, names)) : null), [data, period, names])
 
-  const title = period === 'day' ? dateLong(day) : period === 'month' ? monthLong(month) : period === 'year' ? String(year) : 'Seit Beginn der Aufzeichnung'
-  const step = (dir) => {
-    if (period === 'day') setDay(shiftDay(day, dir))
-    if (period === 'month') setMonth(shiftMonth(month, dir))
-    if (period === 'year') setYear(year + dir)
-  }
-  const atEnd = period === 'day' ? day >= todayIso() : period === 'month' ? month >= todayIso().slice(0, 7) : period === 'year' ? year >= Number(todayIso().slice(0, 4)) : true
   const t = data?.totals || {}
   const k = data?.kpi || {}
   const f = data?.finance
@@ -32,32 +25,19 @@ export function History({ live, params }) {
 
   return (
     <div class="stack">
-      <div class="toolbar">
-        <Segmented value={period} options={PERIODS} onChange={setPeriod} />
-        {period !== 'total' && (
-          <div class="date-nav">
-            <button class="btn icon" onClick={() => step(-1)} aria-label="zurück">‹</button>
-            {period === 'day' ? (
-              <input type="date" value={day} max={todayIso()} onChange={(e) => e.currentTarget.value && setDay(e.currentTarget.value)} />
-            ) : period === 'month' ? (
-              <input type="month" value={month} max={todayIso().slice(0, 7)} onChange={(e) => e.currentTarget.value && setMonth(e.currentTarget.value)} />
-            ) : (
-              <span class="date-label">{year}</span>
-            )}
-            <button class="btn icon" onClick={() => step(1)} disabled={atEnd} aria-label="weiter">›</button>
-          </div>
-        )}
-      </div>
-      <h2 class="page-title">{title}{data?.source === 'import' && <span class="tag">importiert</span>}{data?.source === 'sim' && <span class="tag">simuliert</span>}</h2>
+      <PeriodNav p={p} extra={<a class="btn small" href={`/api/export.csv?period=${period}&key=${p.key}`} download>CSV</a>} />
+      <h2 class="page-title">{p.title}{SOURCE_TAG[data?.source] && <span class="tag">{SOURCE_TAG[data.source]}</span>}</h2>
       {error && <div class="notice error">{error}</div>}
 
       <div class="stat-grid wide">
         <Stat label="Erzeugung" color={COLORS.pv} value={energy(t.pv_wh)} sub={data?.peak_w ? `Spitze ${power(data.peak_w)}` : ''} />
-        <Stat label="Verbrauch" color="var(--load)" value={energy(t.load_wh)} sub={t.ev_wh ? `davon Auto ${kwh(t.ev_wh)}` : ''} />
+        <Stat label="Verbrauch" color="var(--load)" value={energy(t.load_wh)} sub={t.ev_wh ? `davon Auto ${energy(t.ev_wh)}` : ''} />
         <Stat label="Netzbezug" color={COLORS.import} value={energy(t.import_wh)} />
         <Stat label="Einspeisung" color={COLORS.export} value={energy(t.export_wh)} />
         <Stat label="Batterie geladen" color={COLORS.charge} value={energy(t.bat_charge_wh)} sub={`entladen ${energy(t.bat_discharge_wh)}`} />
         <Stat label="Eigenverbrauch" color={COLORS.pv} value={energy(k.self_consumption_wh)} />
+        {site?.pv_kwp > 0 && <Stat label="Spezifischer Ertrag" value={`${num((t.pv_wh || 0) / 1000 / site.pv_kwp, 2)} kWh/kWp`} sub={`bei ${num(site.pv_kwp, 1)} kWp`} />}
+        {site?.co2_g_per_kwh > 0 && <Stat label="CO₂ vermieden" value={co2((t.pv_wh || 0) / 1000 * site.co2_g_per_kwh)} sub={`${num(site.co2_g_per_kwh)} g je kWh`} />}
       </div>
 
       <Card title={period === 'day' ? 'Leistungsverlauf' : 'Energiebilanz'}>
@@ -98,7 +78,7 @@ export function History({ live, params }) {
               <tbody>
                 {data.buckets.map((b) => (
                   <tr>
-                    <td>{period === 'month' ? <a href="#" onClick={(e) => { e.preventDefault(); setDay(b.key); setPeriod('day') }}>{b.label}.</a> : period === 'year' ? <a href="#" onClick={(e) => { e.preventDefault(); setMonth(b.key); setPeriod('month') }}>{b.label}</a> : <a href="#" onClick={(e) => { e.preventDefault(); setYear(Number(b.key)); setPeriod('year') }}>{b.label}</a>}</td>
+                    <td>{period === 'month' ? <a href="#" onClick={(e) => { e.preventDefault(); p.open('day', b.key) }}>{b.label}.</a> : period === 'year' ? <a href="#" onClick={(e) => { e.preventDefault(); p.open('month', b.key) }}>{b.label}</a> : <a href="#" onClick={(e) => { e.preventDefault(); p.open('year', b.key) }}>{b.label}</a>}</td>
                     <td>{kwh(b.pv_wh)}</td><td>{kwh(b.load_wh)}</td><td>{kwh(b.import_wh)}</td><td>{kwh(b.export_wh)}</td><td>{kwh(b.ev_wh)}</td>
                     <td>{b.autarky_rate == null ? '–' : `${num(b.autarky_rate * 100)} %`}</td>
                   </tr>
@@ -110,4 +90,9 @@ export function History({ live, params }) {
       )}
     </div>
   )
+}
+
+function co2(grams) {
+  if (grams >= 1e6) return `${num(grams / 1e6, 1)} t`
+  return `${num(grams / 1000)} kg`
 }

@@ -18,32 +18,38 @@ MASK = "••••••"
 
 
 def real_devices() -> list[dict[str, Any]]:
-    # der Anlage, example network. SMA Modbus: port 502, unit 3.
+    # der Anlage, example network
+    # read-only scan on 28.11.: Sunny Boys answer Modbus TCP 502, unit 3, FC 4.
     return [
-        {"id": "sb30", "name": "Sunny Boy 3.0", "kind": "sma_inverter", "host": "192.0.2.10", "port": 502, "unit": 3, "enabled": True},
-        {"id": "sb40", "name": "Sunny Boy 4.0", "kind": "sma_inverter", "host": "192.0.2.11", "port": 502, "unit": 3, "enabled": True},
-        {"id": "sbs37", "name": "Sunny Boy Storage 3.7", "kind": "sma_storage", "host": "192.0.2.13", "port": 502, "unit": 3, "enabled": True},
-        # IP of the Modbus TCP gateway still unknown: disabled until it is entered
-        {"id": "wallbox", "name": "ABB Terra AC", "kind": "abb_terra_ac", "host": "", "port": 502, "unit": 1, "enabled": False},
+        {"id": "sb30", "name": "Sunny Boy 3.0", "kind": "sma_inverter", "host": "192.0.2.10", "port": 502, "unit": 3, "function": 4, "transport": "tcp", "grid_meter": True, "enabled": True, "allow_writes": False},
+        {"id": "sb40", "name": "Sunny Boy 4.0", "kind": "sma_inverter", "host": "192.0.2.11", "port": 502, "unit": 3, "function": 4, "transport": "tcp", "grid_meter": True, "enabled": True, "allow_writes": False},
+        # most likely 192.0.2.12 (not the older one); its Modbus TCP is still switched off
+        {"id": "sbs37", "name": "Sunny Boy Storage 3.7", "kind": "sma_storage", "host": "192.0.2.12", "port": 502, "unit": 3, "function": 4, "transport": "tcp", "enabled": True, "allow_writes": False},
+        # Sunny Home Manager 2.0: no Modbus, Speedwire only. Not needed while the Sunny
+        # Boys relay its values; kept as an alternative source
+        {"id": "shm", "name": "Sunny Home Manager 2.0", "kind": "sma_energy_meter", "host": "192.0.2.14", "port": 9522, "serial": "", "multicast": True, "enabled": False, "allow_writes": False},
+        # RS485 gateway, Modbus RTU over TCP on 8080, bus unit 1; the register
+        # map does not match ABB v1.7 (exception 02 at 4000h), model still to be confirmed
+        {"id": "wallbox", "name": "ABB Terra AC", "kind": "abb_terra_ac", "host": "192.0.2.90", "port": 8080, "unit": 1, "function": 3, "transport": "rtu_over_tcp", "register_map": "abb_v1.7", "enabled": False, "allow_writes": False},
     ]
 
 
 def simulated_devices(host: str) -> list[dict[str, Any]]:
-    devices = real_devices()
+    devices = [d for d in real_devices() if d["kind"] != "sma_energy_meter"]
     for i, dev in enumerate(devices):
-        dev["host"] = host
-        dev["port"] = 1502 + i
-        dev["enabled"] = True
+        # the simulated wallbox speaks RTU over TCP like the real gateway
+        dev.update(host=host, port=1502 + i, enabled=True, allow_writes=True)
     return devices
 
 
 def defaults(config: Config) -> dict[str, Any]:
     return {
-        "site": {"name": "der Anlage", "pv_kwp": 10.0},
+        # co2: g CO2 per kWh grid electricity avoided by own generation (UBA, German mix 2023)
+        "site": {"name": "der Anlage", "pv_kwp": 10.0, "co2_g_per_kwh": 380},
         "devices": simulated_devices(config.simulator_host) if config.simulation else real_devices(),
-        # where grid import/export come from: the storage inverter reads them from the
-        # Sunny Home Manager over Speedwire and exposes them as Modbus registers 30865/30867
-        "grid": {"source": "storage"},
+        # grid import/export: first device with grid values, in this order: inverters with
+        # grid_meter (relayed SHM values), sma_energy_meter (Speedwire), storage inverter
+        "grid": {"source": "auto"},
         "tariff": {
             # dynamic: day-ahead price from energy-charts.info (no API key) plus surcharges, VAT;
             # fixed: a price per kWh entered by hand. Defaults are estimates until set.
@@ -77,6 +83,9 @@ def defaults(config: Config) -> dict[str, Any]:
             # keep the battery from discharging into the car via the SMA external setpoint
             # (40151/40149); off by default on real devices until tested (Option B)
             "storage_control": config.simulation,
+            # set by the fallback test in the UI: the charger charges again after the
+            # communication timeout from a pause. Until then the app never pauses.
+            "fallback_verified": False,
         },
         "notifications": {
             "email": {"enabled": False, "to": []},

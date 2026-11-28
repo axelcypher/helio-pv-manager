@@ -27,6 +27,7 @@ function themeVars() {
     tooltipBg: s.getPropertyValue('--surface-2').trim() || '#1c2028',
     tooltipText: s.getPropertyValue('--text').trim() || '#e6e9ef',
     load: s.getPropertyValue('--load').trim() || COLORS.load,
+    soc: s.getPropertyValue('--soc-line').trim() || COLORS.soc,
   }
 }
 
@@ -35,8 +36,9 @@ export function baseOption(extra = {}) {
   return {
     animationDuration: 400,
     textStyle: { fontFamily: 'inherit', color: t.text },
-    grid: { left: 8, right: 12, top: 52, bottom: 8, containLabel: true },
-    legend: { top: 0, left: 0, textStyle: { color: t.text }, itemWidth: 12, itemHeight: 8, icon: 'roundRect', type: 'scroll' },
+    // the legend wraps instead of paging, so no series hides behind "1/3" on a phone
+    grid: { left: 8, right: 12, top: window.innerWidth < 520 ? 92 : 56, bottom: 8, containLabel: true },
+    legend: { top: 0, left: 0, right: 0, textStyle: { color: t.text, fontSize: 12 }, itemWidth: 12, itemHeight: 8, icon: 'roundRect', type: 'plain' },
     tooltip: {
       trigger: 'axis',
       backgroundColor: t.tooltipBg,

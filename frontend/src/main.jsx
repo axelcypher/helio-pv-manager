@@ -8,6 +8,9 @@ import { Charging } from './pages/Charging'
 import { Finance } from './pages/Finance'
 import { Events } from './pages/Events'
 import { SettingsPage } from './pages/Settings'
+import { applyTheme, useThemeVersion } from './theme'
+
+applyTheme()
 
 const ROUTES = [
   { path: 'uebersicht', label: 'Übersicht', icon: 'M3 12l9-8 9 8M5 10v10h14V10' },
@@ -44,6 +47,7 @@ export const navigate = (path) => { window.location.hash = '#/' + path }
 
 function App() {
   const route = useRoute()
+  const themeVersion = useThemeVersion()
   const [live, connected] = useLive()
   const [me, setMe] = useState(null)
   useEffect(() => { api('/api/me').then(setMe).catch(() => {}) }, [])
@@ -61,7 +65,7 @@ function App() {
         </div>
         <nav>
           {ROUTES.map((r) => (
-            <a href={`#/${r.path}`} class={r.path === page.path ? 'active' : ''}>
+            <a href={`#/${r.path}`} class={r.path === page.path ? 'active' : ''} aria-label={r.label} title={r.label} aria-current={r.path === page.path ? 'page' : undefined}>
               <NavIcon d={r.icon} /> <span>{r.label}</span>
             </a>
           ))}
@@ -82,7 +86,7 @@ function App() {
         {live?.simulation && (
           <div class="banner">Die Werte stammen aus dem Simulator. Echte Geräte werden in den Einstellungen eingetragen.</div>
         )}
-        <div class="content">
+        <div class="content" key={themeVersion}>
           {page.path === 'uebersicht' && <Overview {...props} />}
           {page.path === 'verlauf' && <History {...props} />}
           {page.path === 'laden' && <Charging {...props} />}
@@ -92,10 +96,10 @@ function App() {
         </div>
       </main>
       <nav class="bottombar">
-        {ROUTES.filter((r) => r.path !== 'ereignisse').map((r) => (
-          <a href={`#/${r.path}`} class={r.path === page.path ? 'active' : ''}>
+        {ROUTES.map((r) => (
+          <a href={`#/${r.path}`} class={r.path === page.path ? 'active' : ''} aria-label={r.label} aria-current={r.path === page.path ? 'page' : undefined}>
             <NavIcon d={r.icon} size={22} />
-            <span>{r.label === 'Einstellungen' ? 'Mehr' : r.label}</span>
+            <span>{r.label === 'Einstellungen' ? 'Mehr' : r.label === 'Ereignisse' ? 'Meldungen' : r.label}</span>
           </a>
         ))}
       </nav>

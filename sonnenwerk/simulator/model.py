@@ -4,6 +4,8 @@ time (seeded per day), so the live simulator and seeded history tell the same st
 
 from __future__ import annotations
 
+import os
+
 import math
 import random
 from dataclasses import dataclass, field
@@ -110,15 +112,15 @@ class Car:
         return drives, arrive
 
     def schedule(self, ts: float) -> None:
-        """Plugged in on arrival (most days) until 7:00 the next morning."""
+        """At home and plugged in except on driving days between 7:00 and the arrival; a
+        new need for energy after each drive."""
         local = datetime.fromtimestamp(ts, TZ)
         h = local.hour + local.minute / 60
         drives, arrive = self._plan(ts)
-        yesterday_drove, _ = self._plan(ts - 86400)
-        should = (drives and h >= arrive) or (h < 7.0 and yesterday_drove)
+        should = not (drives and 7.0 <= h < arrive)
         if should and not self.plugged:
             self.plugged = True
-            self.need_wh = _day_rng(ts, "need").uniform(6000, 24000)
+            self.need_wh = _day_rng(ts, "need").uniform(5000, 18000)
         elif not should and self.plugged:
             self.plugged = False
             self.need_wh = 0.0
@@ -137,9 +139,13 @@ class Wallbox:
     session_wh: float = 0.0
     power_w: float = 0.0
     timed_out: bool = False
+    # what the charger does after the communication timeout: "fallback" returns to
+    # fallback_a, "keep" keeps the last written limit (ABB documents neither; both are
+    # simulated so the controller is tested against the unfavourable case too)
+    timeout_behaviour: str = field(default_factory=lambda: os.environ.get("SONNENWERK_SIM_WALLBOX_TIMEOUT", "fallback"))
 
     def effective_limit(self, now: float) -> float:
-        if self.last_comm and now - self.last_comm > self.comm_timeout_s:
+        if self.last_comm and now - self.last_comm > self.comm_timeout_s and self.timeout_behaviour != "keep":
             # Assumption (to verify on the real charger): after the timeout the charger
             # returns to its configured current, i.e. charges as it did before the app.
             self.timed_out = True
@@ -159,13 +165,12 @@ class Battery:
 
     def step(self, surplus_w: float, dt: float) -> tuple[float, float]:
         """Self-consumption logic: charge from surplus, cover deficits. Returns (charge_w, discharge_w)."""
-        if self.hold:
-            return 0.0, 0.0
+        # the app only holds while the battery would discharge, so 0 W = no discharge
         if surplus_w > 0 and self.soc < 100:
             p = min(surplus_w, self.max_w, (100 - self.soc) / 100 * self.capacity_wh * 3600 / dt)
             self.soc = min(100.0, self.soc + p * dt / 3600 * self.efficiency / self.capacity_wh * 100)
             return p, 0.0
-        if surplus_w < 0 and self.soc > self.min_soc:
+        if surplus_w < 0 and self.soc > self.min_soc and not self.hold:
             p = min(-surplus_w, self.max_w, (self.soc - self.min_soc) / 100 * self.capacity_wh * 3600 / dt)
             self.soc = max(self.min_soc, self.soc - p * dt / 3600 / self.capacity_wh * 100)
             return 0.0, p

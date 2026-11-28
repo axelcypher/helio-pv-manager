@@ -63,3 +63,90 @@ def test_wallbox_timeout_falls_back():
     wb = Wallbox(limit_a=0, fallback_a=16, comm_timeout_s=60, last_comm=1000.0)
     assert wb.effective_limit(1030) == 0
     assert wb.effective_limit(1100) == 16
+
+
+def test_wallbox_timeout_keep_profile():
+    from sonnenwerk.simulator.model import Wallbox
+
+    wb = Wallbox(limit_a=0, fallback_a=16, comm_timeout_s=60, last_comm=1000.0, timeout_behaviour="keep")
+    assert wb.effective_limit(1100) == 0
+
+
+def test_fallback_test_against_simulator_both_profiles():
+    """The fallback test pauses, goes silent and reads back: passes only when the charger
+    charges again by itself."""
+    from sonnenwerk.controller import ChargeController
+    from sonnenwerk.simulator.server import ModbusRtuOverTcpSimServer
+
+    async def run(profile):
+        sim = Simulator()
+        sim.site.wallbox.timeout_behaviour = profile
+        server = await asyncio.start_server(ModbusRtuOverTcpSimServer(sim.wallbox).handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        results = []
+        conf = {"comm_timeout_s": 10, "fallback_a": 16}
+        ctl = ChargeController(lambda: conf, on_fallback_result=results.append)
+        ctl.wallbox = AbbTerraAC({"id": "wb", "host": "127.0.0.1", "port": port, "transport": "rtu_over_tcp", "allow_writes": True})
+        import sonnenwerk.controller as c
+
+        real_sleep = asyncio.sleep
+
+        async def fast_sleep(seconds):
+            # time travel: let the simulated charger see the silence
+            import time as _t
+
+            sim.site.wallbox.last_comm -= seconds
+            sim.update(_t.time(), 0.0)
+            await real_sleep(0)
+
+        c.asyncio.sleep = fast_sleep
+        try:
+            ctl.start_test("fallback", None, 10)
+            await ctl._test_task
+        finally:
+            c.asyncio.sleep = real_sleep
+            ctl.wallbox.close()
+            server.close()
+        return results, ctl.state.history[0]
+
+    res, test = asyncio.run(run("fallback"))
+    assert res == [True] and test["passed"]
+    res, test = asyncio.run(run("keep"))
+    assert res == [False] and not test["passed"]
+
+
+def test_inverter_relays_grid_values():
+    async def main():
+        sim = Simulator()
+        servers, (p_inv, _, _) = await _serve(sim)
+        try:
+            inv = SmaInverter({"id": "sb30", "host": "127.0.0.1", "port": p_inv, "grid_meter": True})
+            s = await inv.update()
+            assert s.online and "grid_import_w" in s.values and s.values["grid_import_total_wh"] > 0
+            inv.close()
+        finally:
+            for srv in servers:
+                srv.close()
+
+    asyncio.run(main())
+
+
+def test_speedwire_parser():
+    import struct
+
+    from sonnenwerk.devices import parse_speedwire
+
+    obis = b"".join([
+        bytes([0, 1, 4, 0]) + struct.pack(">I", 12345),  # import 1234.5 W
+        bytes([0, 1, 8, 0]) + struct.pack(">Q", 3600 * 1000),  # 1000 Wh
+        bytes([0, 2, 4, 0]) + struct.pack(">I", 0),
+        bytes([0, 2, 8, 0]) + struct.pack(">Q", 7200 * 1000),
+        bytes([144, 0, 0, 0]) + b"\x02\x04\x00R",
+        bytes(4),
+    ])
+    body = struct.pack(">HHI", 0x6069, 0x0174, 3001234567) + struct.pack(">I", 0) + obis
+    pkt = b"SMA\0" + bytes.fromhex("000402a000000001") + struct.pack(">H", len(body)) + bytes.fromhex("0010") + body
+    v = parse_speedwire(pkt)
+    assert v["serial"] == 3001234567 and v["grid_import_w"] == 1234.5 and v["grid_export_w"] == 0
+    assert v["grid_import_total_wh"] == 1000 and v["grid_export_total_wh"] == 2000
+    assert parse_speedwire(b"garbage") is None

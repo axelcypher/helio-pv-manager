@@ -8,6 +8,7 @@ CONF = {
     "bat_max_charge_w": 3700, "bat_max_discharge_w": 3700,
     "start_delay_s": 120, "stop_delay_s": 300, "fallback_a": 16,
     "comm_timeout_s": 120, "heartbeat_s": 30, "storage_control": False,
+    "fallback_verified": True,
 }
 
 
@@ -48,6 +49,8 @@ def test_modes():
 
 
 class FakeWallbox:
+    writes_allowed = True
+
     def __init__(self):
         self.writes = []
         self.timeout = None
@@ -89,5 +92,113 @@ def test_wallbox_offline_does_not_write():
         ctl.wallbox = wb
         await ctl.tick(snap(0, 500, wallbox=None), now=1)
         assert wb.writes == [] and ctl.state.phase == "fallback"
+
+    asyncio.run(main())
+
+
+def test_no_pause_until_fallback_verified():
+    async def main():
+        conf = {**CONF, "fallback_verified": False}
+        ctl = ChargeController(lambda: conf)
+        wb = FakeWallbox()
+        ctl.wallbox = wb
+        await ctl.tick(snap(0, 500, wallbox={"plugged": True, "current_limit_a": 16}), now=1)
+        assert wb.writes[-1] == 6 and ctl.state.pause_blocked
+        conf["fallback_verified"] = True
+        await ctl.tick(snap(0, 500, wallbox={"plugged": True, "current_limit_a": 6}), now=2)
+        assert wb.writes[-1] == 6  # stop delay
+        await ctl.tick(snap(0, 500, wallbox={"plugged": True, "current_limit_a": 6}), now=400)
+        assert wb.writes[-1] == 0 and not ctl.state.pause_blocked
+
+    asyncio.run(main())
+
+
+def test_writes_need_device_permission_and_control():
+    async def main():
+        ctl = ChargeController(lambda: dict(CONF))
+        wb = FakeWallbox()
+        wb.writes_allowed = False
+        ctl.wallbox = wb
+        await ctl.tick(snap(0, 500, wallbox={"plugged": True, "current_limit_a": 16}), now=1)
+        assert wb.writes == [] and wb.timeout is None and ctl.state.phase == "disabled"
+        import pytest
+
+        with pytest.raises(RuntimeError):
+            ctl.start_test("current", 8, 10)
+        wb.writes_allowed = True
+        ctl.enabled = False
+        with pytest.raises(RuntimeError):
+            ctl.start_test("current", 8, 10)
+        assert ctl.state.test is None
+
+    asyncio.run(main())
+
+
+class FakeConn:
+    def __init__(self):
+        self.writes = []
+        self.fail = False
+
+    async def write(self, addr, values):
+        if self.fail:
+            raise OSError("offline")
+        self.writes.append((addr, values))
+
+
+class FakeStorage:
+    writes_allowed = True
+
+    def __init__(self):
+        self.conn = FakeConn()
+
+
+def _storage_snap(**kw):
+    s = snap(0, 5000, ev=4000, soc=90, wallbox={"plugged": True, "current_limit_a": 16}, storage={"soc": 90})
+    s.update(kw)
+    return s
+
+
+def test_battery_hold_persists_and_release_is_retried():
+    from sonnenwerk.db import Database
+
+    async def main():
+        db = Database(":memory:")
+        conf = {**CONF, "storage_control": True, "mode": "now"}
+        ctl = ChargeController(lambda: conf, db=db)
+        ctl.wallbox, ctl.storage = FakeWallbox(), FakeStorage()
+        await ctl.tick(_storage_snap(), now=1)
+        assert ctl.state.storage_hold and ctl.storage.conn.writes[-1] == (40151, [0, 802])
+        # crash: a new controller reads the hold from the database and releases it
+        ctl2 = ChargeController(lambda: conf, db=db)
+        ctl2.wallbox, ctl2.storage = FakeWallbox(), FakeStorage()
+        assert ctl2.state.storage_hold
+        ctl2.storage.conn.fail = True
+        await ctl2.tick(_storage_snap(wallbox=None), now=2)  # wallbox gone: release wanted
+        assert ctl2.state.storage_hold and ctl2.state.storage_error  # failed, kept for retry
+        ctl2.storage.conn.fail = False
+        await ctl2.tick(_storage_snap(wallbox=None), now=3)
+        assert not ctl2.state.storage_hold and ctl2.storage.conn.writes[-1] == (40151, [0, 803])
+        assert not ChargeController(lambda: conf, db=db).state.storage_hold
+
+    asyncio.run(main())
+
+
+def test_storage_error_does_not_rewrite_wallbox_timeout():
+    async def main():
+        conf = {**CONF, "storage_control": True, "mode": "now"}
+        ctl = ChargeController(lambda: conf)
+        ctl.wallbox, ctl.storage = FakeWallbox(), FakeStorage()
+        ctl.storage.conn.fail = True
+        calls = []
+        orig = ctl.wallbox.set_comm_timeout
+
+        async def counting(s):
+            calls.append(s)
+            await orig(s)
+
+        ctl.wallbox.set_comm_timeout = counting
+        for t in range(5):
+            await ctl.tick(_storage_snap(wallbox={"plugged": True, "current_limit_a": 16, "comm_timeout_s": 120}), now=t)
+        assert len(calls) == 1 and ctl.state.phase == "charging"
 
     asyncio.run(main())

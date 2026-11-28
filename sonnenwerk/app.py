@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import logging
 import os
@@ -13,7 +15,7 @@ from datetime import date
 from typing import Any
 
 from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
@@ -23,11 +25,12 @@ from .auth import AuthMiddleware, build_router
 from .config import Config, load
 from .controller import MODES
 from .db import Database
-from .devices import DRIVERS
+from .devices import DRIVER_LABELS, DRIVERS
 from .engine import Engine
 from .importer import ImportError_, run_import
 from .notify import CHANNELS, RULE_LABELS
-from .settings import Settings
+from .settings import Settings, defaults as settings_defaults
+from .validation import Invalid, check_charging, check_setting
 from .stats import parse_day, today
 
 log = logging.getLogger(__name__)
@@ -47,6 +50,10 @@ class TestRequest(BaseModel):
 
 def create_app(config: Config | None = None, start_engine: bool = True) -> FastAPI:
     config = config or load()
+    if config.auth_mode == "oidc" and not config.oidc_enabled:
+        raise SystemExit("AUTH_MODE=oidc, aber OIDC_CLIENT_ID oder OIDC_DISCOVERY_URL fehlt: Start abgebrochen")
+    if config.auth_mode not in ("none", "oidc"):
+        raise SystemExit(f"AUTH_MODE={config.auth_mode} unbekannt (none oder oidc)")
     db = Database(config.db_path)
     settings = Settings(db, config)
     engine = Engine(config, db, settings)
@@ -85,7 +92,19 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         if config.oidc_enabled:
             log.warning("SECRET_KEY fehlt: Anmeldungen gelten nur bis zum nächsten Neustart")
     app.add_middleware(AuthMiddleware, config=config)
-    app.add_middleware(SessionMiddleware, secret_key=secret, session_cookie="sonnenwerk_session", https_only=False, same_site="lax", max_age=30 * 86400)
+    app.add_middleware(
+        SessionMiddleware, secret_key=secret, session_cookie="sonnenwerk_session",
+        https_only=config.oidc_enabled, same_site="lax", max_age=30 * 86400,
+    )
+
+    @app.middleware("http")
+    async def csrf_guard(request: Request, call_next):
+        # every changing API call comes from the web UI with this header; a plain
+        # cross-site form or fetch without CORS preflight cannot set it
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+            if request.headers.get("x-sonnenwerk") != "1":
+                return JSONResponse({"detail": "Anfrage ohne Kennung der Web-Oberfläche abgelehnt"}, status_code=403)
+        return await call_next(request)
     app.include_router(build_router(config))
 
     # --- health & live ------------------------------------------------------------------
@@ -93,8 +112,11 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     def health():
         live = engine.live or {}
         age = time.time() - live["ts"] if live.get("ts") else None
-        return {
-            "status": "ok",
+        started = getattr(engine, "started_at", None)
+        stale = age is not None and age > max(30.0, 3 * config.poll_interval)
+        never = age is None and start_engine and started is not None and time.time() - started > 60
+        body = {
+            "status": "stale" if (stale or never) else "ok",
             "version": __version__,
             "schema_version": db.schema_version(),
             "simulation": config.simulation,
@@ -102,6 +124,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             "devices_online": sum(1 for d in live.get("devices", []) if d["online"]),
             "devices": len(live.get("devices", [])),
         }
+        return JSONResponse(body, status_code=503 if (stale or never) else 200)
 
     @app.get("/api/live")
     def live():
@@ -120,14 +143,19 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             try:
                 if engine.live:
                     yield f"data: {json.dumps(engine.live)}\n\n"
-                while True:
+                idle = 0
+                while not engine.shutting_down:
                     if await request.is_disconnected():
                         break
                     try:
-                        snap = await asyncio.wait_for(queue.get(), timeout=15)
+                        snap = await asyncio.wait_for(queue.get(), timeout=1)
+                        idle = 0
                         yield f"data: {json.dumps(snap)}\n\n"
                     except asyncio.TimeoutError:
-                        yield ": keepalive\n\n"
+                        idle += 1
+                        if idle >= 15:
+                            idle = 0
+                            yield ": keepalive\n\n"
             finally:
                 engine.subscribers.discard(queue)
 
@@ -151,12 +179,48 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         return engine.stats.month(month)
 
     @app.get("/api/history/year")
-    def history_year(year: int | None = None):
+    def history_year(year: int | None = Query(None, ge=1971, le=2199)):
         return engine.stats.year(year or int(today(engine.zone)[:4]))
 
     @app.get("/api/history/total")
     def history_total():
         return engine.stats.total()
+
+    @app.get("/api/export.csv")
+    def export_csv(period: str = "month", key: str | None = None):
+        """The figures of one period as CSV (German Excel: ';' and decimal comma)."""
+        if period == "day":
+            data = history_day(key)
+            rows = [
+                [_fmt_time(p["ts"], engine.zone), p["pv_w"], p["load_w"], p["import_w"], p["export_w"], p["bat_charge_w"], p["bat_discharge_w"], p["ev_w"], p["soc"]]
+                for p in data["points"]
+            ]
+            head = ["Zeit", "Erzeugung W", "Verbrauch W", "Netzbezug W", "Einspeisung W", "Batterie laden W", "Batterie entladen W", "Auto W", "Ladezustand %"]
+        else:
+            if period == "month":
+                data = history_month(key)
+            elif period == "year":
+                try:
+                    data = history_year(int(key) if key else None)
+                except ValueError:
+                    raise HTTPException(400, "Ungültiges Jahr")
+            elif period == "total":
+                data = history_total()
+            else:
+                raise HTTPException(400, "Zeitraum: day, month, year oder total")
+            head = ["Zeitraum", "Erzeugung kWh", "Verbrauch kWh", "Netzbezug kWh", "Einspeisung kWh", "Batterie geladen kWh", "Batterie entladen kWh", "Auto kWh", "Autarkie %"]
+            rows = [
+                [b["key"], *(round((b.get(f) or 0) / 1000, 3) for f in ("pv_wh", "load_wh", "import_wh", "export_wh", "bat_charge_wh", "bat_discharge_wh", "ev_wh")),
+                 round(b["autarky_rate"] * 100, 1) if b.get("autarky_rate") is not None else None]
+                for b in data["buckets"]
+            ]
+        out = io.StringIO()
+        w = csv.writer(out, delimiter=";")
+        w.writerow(head)
+        for r in rows:
+            w.writerow(["" if v is None else (str(v).replace(".", ",") if isinstance(v, float) else v) for v in r])
+        name = f"sonnenwerk-{period}-{data.get('key', 'gesamt')}.csv"
+        return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @app.get("/api/history/bounds")
     def history_bounds():
@@ -176,21 +240,16 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
 
     @app.put("/api/charging")
     def charging_update(body: dict[str, Any] = Body(...)):
-        allowed = set(settings.get("charging").keys())
-        unknown = set(body) - allowed
-        if unknown:
-            raise HTTPException(400, f"Unbekannte Einstellungen: {', '.join(sorted(unknown))}")
-        if "mode" in body and body["mode"] not in MODES:
-            raise HTTPException(400, "Unbekannter Modus")
-        merged = {**settings.get("charging"), **body}
-        if not (6 <= float(merged["min_a"]) <= float(merged["max_a"]) <= 32):
-            raise HTTPException(400, "Ströme müssen 6 ≤ Min ≤ Max ≤ 32 A erfüllen")
-        if int(merged["phases"]) not in (1, 3):
-            raise HTTPException(400, "Phasen: 1 oder 3")
-        if not (10 <= int(merged["comm_timeout_s"]) <= 65535):
-            raise HTTPException(400, "Timeout: 10 bis 65535 s")
-        if not (0 <= float(merged["battery_min_soc"]) <= 100 and 0 <= float(merged["battery_priority_soc"]) <= 100):
-            raise HTTPException(400, "Ladezustände: 0 bis 100 %")
+        if "fallback_verified" in body:
+            raise HTTPException(400, "Wird nur vom Rückfalltest gesetzt")
+        current = settings.get("charging")
+        merged = {**current, **body}
+        try:
+            check_charging(merged, settings_defaults(config)["charging"])
+        except Invalid as exc:
+            raise HTTPException(400, str(exc))
+        if body.get("mode") == "off" and not merged["fallback_verified"]:
+            raise HTTPException(409, "„Aus“ geht erst, wenn der Rückfalltest bestanden ist (sonst bliebe das Auto ohne App pausiert)")
         settings.set("charging", merged)
         engine.controller.state.written_a = None
         if "comm_timeout_s" in body:
@@ -198,7 +257,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         return charging()
 
     @app.post("/api/charging/test")
-    def charging_test(req: TestRequest):
+    async def charging_test(req: TestRequest):
         if req.kind not in ("current", "fallback"):
             raise HTTPException(400, "Test: current oder fallback")
         if req.kind == "current" and (req.amps is None or not 0 <= req.amps <= 32):
@@ -229,7 +288,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             "settings": settings.public(),
             "meta": {
                 "simulation": config.simulation,
-                "device_kinds": {k: {"sma_inverter": "SMA Wechselrichter", "sma_storage": "SMA Batteriewechselrichter (inkl. Netzwerte)", "abb_terra_ac": "ABB Terra AC Wallbox"}[k] for k in DRIVERS},
+                "device_kinds": {k: DRIVER_LABELS[k] for k in DRIVERS},
                 "channels": {name: cls.label for name, cls in CHANNELS.items()},
                 "rules": RULE_LABELS,
                 "smtp_configured": bool(config.smtp_host),
@@ -244,15 +303,14 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     def put_settings(key: str, body: Any = Body(None)):
         if key == "charging":
             raise HTTPException(400, "Ladeeinstellungen über /api/charging")
-        if key == "devices":
-            if not isinstance(body, list):
-                raise HTTPException(400, "Liste von Geräten erwartet")
-            ids = set()
-            for dev in body:
-                if not dev.get("id") or dev["id"] in ids or dev.get("kind") not in DRIVERS:
-                    raise HTTPException(400, "Jedes Gerät braucht eine eindeutige ID und einen bekannten Typ")
-                ids.add(dev["id"])
-        if key == "tariff" and isinstance(body, dict):
+        defaults = settings_defaults(config)
+        if key not in defaults:
+            raise HTTPException(404, "Unbekannte Einstellung")
+        try:
+            check_setting(key, body, defaults)
+        except Invalid as exc:
+            raise HTTPException(400, str(exc))
+        if key == "tariff":
             body = {**body, "user_set": True}
         try:
             settings.set(key, body)
@@ -264,7 +322,8 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     async def notify_test():
         results = await engine.notifier.notify("test", "Testnachricht", "Wenn du das liest, funktionieren die Benachrichtigungen von Sonnenwerk.", force=True)
         if not results:
-            raise HTTPException(400, "Kein Kanal eingerichtet")
+            hint = " (E-Mail braucht zusätzlich den SMTP-Server, der noch nicht eingerichtet ist)" if not config.smtp_host else ""
+            raise HTTPException(400, "Kein Kanal vollständig eingerichtet und aktiviert" + hint)
         return results
 
     # --- import -------------------------------------------------------------------------
@@ -272,7 +331,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     async def import_preview(file: UploadFile = File(...)):
         content = await _read_upload(file)
         try:
-            info = run_import(db, content, file.filename or "upload.csv", engine.zone, commit=False)
+            info = await asyncio.to_thread(run_import, db, content, file.filename or "upload.csv", engine.zone, False)
         except ImportError_ as exc:
             raise HTTPException(400, str(exc))
         return info
@@ -281,12 +340,13 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     async def import_commit(file: UploadFile = File(...)):
         content = await _read_upload(file)
         try:
-            info = run_import(db, content, file.filename or "upload.csv", engine.zone, commit=True)
+            info = await asyncio.to_thread(run_import, db, content, file.filename or "upload.csv", engine.zone, True)
         except ImportError_ as exc:
             raise HTTPException(400, str(exc))
         if info.get("already_imported"):
             raise HTTPException(409, "Diese Datei wurde bereits importiert")
-        await engine.event("info", "import", f"Import {file.filename}: {info.get('written', 0)} Zeilen ({info['kind']})", notify=False)
+        kinds = {"interval": "Messwerte", "day": "Tageswerte", "month": "Monatswerte"}
+        await engine.event("info", "import", f"Import {file.filename}: {info.get('written', 0)} Zeilen ({kinds.get(info['kind'], info['kind'])})", notify=False, source="import")
         return info
 
     @app.get("/api/imports")
@@ -323,6 +383,12 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         return JSONResponse({"detail": "Web-Oberfläche nicht gebaut (frontend/: npm run build)"}, status_code=404)
 
     return app
+
+
+def _fmt_time(ts: int, zone) -> str:
+    from datetime import datetime
+
+    return datetime.fromtimestamp(ts, zone).strftime("%d.%m.%Y %H:%M")
 
 
 def _session_public(s: dict[str, Any] | None) -> dict[str, Any] | None:

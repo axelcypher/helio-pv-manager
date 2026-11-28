@@ -157,6 +157,11 @@ class Simulator:
             bank.put(30783, u32(23000 + (p / 40)))
             bank.put(30803, u32(5000))
             bank.put(30953, s32(150 + p / 25))
+            # grid values of the Sunny Home Manager, relayed by both Sunny Boys
+            bank.put(30865, s32(now["import"]))
+            bank.put(30867, s32(now["export"]))
+            bank.put(30581, u32(site.totals["import"]))
+            bank.put(30583, u32(site.totals["export"]))
         b = self.storage
         b.put(30201, u32(307))
         b.put(30845, u32(round(now["soc"])))
@@ -199,12 +204,50 @@ class Simulator:
         w.put(0x4020, [wb.comm_timeout_s])
 
 
+def crc16(data: bytes) -> bytes:
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return struct.pack("<H", crc)
+
+
+class ModbusRtuOverTcpSimServer(ModbusTcpSimServer):
+    """RTU frames (unit, PDU, CRC) over a TCP socket, like the RS485 gateway at the
+    wallbox (port 8080 at the site)."""
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                head = await reader.readexactly(2)
+                unit, fc = head
+                if fc in (3, 4, 6):
+                    rest = await reader.readexactly(6)
+                elif fc == 16:
+                    fixed = await reader.readexactly(5)
+                    rest = fixed + await reader.readexactly(fixed[4] + 2)
+                else:
+                    break
+                frame = head + rest
+                if crc16(frame[:-2]) != frame[-2:]:
+                    continue  # a real slave stays silent on a bad CRC
+                resp = bytes([unit]) + self.process(frame[1:-2])
+                writer.write(resp + crc16(resp))
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+
+
 async def run(host: str, base_port: int) -> None:
     sim = Simulator()
     banks = [sim.inverters["sb30"], sim.inverters["sb40"], sim.storage, sim.wallbox]
     servers = []
     for i, bank in enumerate(banks):
-        server = await asyncio.start_server(ModbusTcpSimServer(bank).handle, host, base_port + i)
+        handler = ModbusRtuOverTcpSimServer if bank is sim.wallbox else ModbusTcpSimServer
+        server = await asyncio.start_server(handler(bank).handle, host, base_port + i)
         servers.append(server)
     log.info("Simulator lauscht auf %s:%d-%d", host, base_port, base_port + len(banks) - 1)
     last = time.time()
@@ -216,7 +259,7 @@ async def run(host: str, base_port: int) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sonnenwerk Geräte-Simulator (Modbus TCP)")
+    parser = argparse.ArgumentParser(description="Sonnenwerk Geräte-Simulator (Modbus TCP, Wallbox RTU over TCP)")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--base-port", type=int, default=1502)
     args = parser.parse_args()

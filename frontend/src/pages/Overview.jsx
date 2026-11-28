@@ -4,7 +4,10 @@ import { EnergyFlow } from '../components/EnergyFlow'
 import { Chart, COLORS } from '../components/Chart'
 import { dayOption } from '../components/options'
 import { Card, Stat, Ring, SplitBar } from '../components/ui'
-import { power, kwh, num, ago, eur } from '../format'
+import { power, kwh, energy, num, ago, eur } from '../format'
+
+const MODE_SHORT = { off: 'Aus', pv: 'Nur Sonne', minpv: 'Sonne + Netz', now: 'Schnell' }
+const PRICE_KIND = { exchange: 'Börsenpreis + Aufschläge', fixed: 'eigener Tarif', fallback: 'Ersatzpreis, noch kein Börsenpreis' }
 
 export function Overview({ live }) {
   const [day] = useApi('/api/history/day', [], 60000)
@@ -23,11 +26,11 @@ export function Overview({ live }) {
       <div class="stats-col">
         <div class="stat-grid">
           <Stat big label="Erzeugung" color={COLORS.pv} value={power(live?.pv_w)} sub={`heute ${kwh(t.pv_wh)}`} />
-          <Stat big label="Verbrauch" color="var(--load)" value={power(live?.load_w)} sub={`heute ${kwh(t.load_wh)}`} />
+          <Stat big label="Verbrauch" color="var(--load)" value={power(live?.load_w)} sub={live?.load_estimated ? 'geschätzt, Batterie- oder Netzwerte fehlen' : `heute ${kwh(t.load_wh)}`} />
           <Stat big label={live?.export_w > live?.import_w ? 'Einspeisung' : 'Netzbezug'} color={live?.export_w > live?.import_w ? COLORS.export : COLORS.import}
-            value={power(Math.max(live?.import_w || 0, live?.export_w || 0))} sub={`heute ↓ ${kwh(t.import_wh)} · ↑ ${kwh(t.export_wh)}`} />
-          <Stat big label="Batterie" color={COLORS.charge} value={live?.soc != null ? `${num(live.soc)} %` : '–'}
-            sub={live?.bat_charge_w > 15 ? `lädt mit ${power(live.bat_charge_w)}` : live?.bat_discharge_w > 15 ? `entlädt mit ${power(live.bat_discharge_w)}` : 'in Ruhe'} />
+            value={live?.grid_known === false ? 'nicht verfügbar' : power(Math.max(live?.import_w || 0, live?.export_w || 0))} sub={`heute bezogen ${kwh(t.import_wh)}, eingespeist ${kwh(t.export_wh)}`} />
+          <Stat big label="Batterie" color={COLORS.charge} value={live?.battery_known === false ? 'nicht verfügbar' : live?.soc != null ? `${num(live.soc)} %` : '–'}
+            sub={live?.battery_known === false ? 'Speicher nicht erreichbar' : live?.bat_charge_w > 15 ? `lädt mit ${power(live.bat_charge_w)}` : live?.bat_discharge_w > 15 ? `entlädt mit ${power(live.bat_discharge_w)}` : 'in Ruhe'} />
         </div>
         <Card title="Heute" class="today-card">
           <div class="rings">
@@ -46,7 +49,7 @@ export function Overview({ live }) {
             { label: 'aus Batterie', value: fromBattery, color: COLORS.discharge },
             { label: 'aus Netz', value: t.import_wh, color: COLORS.import },
           ]} />
-          {live?.price_ct != null && <div class="muted small">Strompreis jetzt: {num(live.price_ct, 1)} ct/kWh</div>}
+          {live?.price_ct != null && <div class="muted small">Strompreis jetzt: {num(live.price_ct, 1)} ct/kWh ({PRICE_KIND[live.price_kind] || 'geschätzt'})</div>}
         </Card>
       </div>
 
@@ -61,7 +64,7 @@ export function Overview({ live }) {
             <div class="stat-grid two">
               <Stat label="Leistung" value={power(wb.power_w)} />
               <Stat label="Sitzung" value={kwh(wb.session_wh)} />
-              <Stat label="Modus" value={ctl?.mode_text || '–'} />
+              <Stat label="Modus" value={MODE_SHORT[ctl?.mode] || ctl?.mode_text || '–'} />
               <Stat label="Vorgabe" value={ctl?.target_a != null ? `${num(ctl.target_a)} A` : '–'} />
             </div>
             {ctl?.reason && <div class="muted small">{ctl.reason}</div>}
@@ -86,7 +89,9 @@ export function Overview({ live }) {
                 {d.kind === 'sma_inverter' && d.online && power(d.values.power_w)}
                 {d.kind === 'sma_storage' && d.online && `${num(d.values.soc)} %`}
                 {d.kind === 'abb_terra_ac' && d.online && power(d.values.power_w)}
+                {d.kind === 'sma_energy_meter' && d.online && power(d.values.grid_import_w - d.values.grid_export_w)}
               </div>
+              {d.kind === 'sma_inverter' && d.online && <InverterDetails v={d.values} />}
             </li>
           ))}
           {!live?.devices?.length && <li class="muted">Keine Geräte eingerichtet.</li>}
@@ -104,5 +109,25 @@ export function Overview({ live }) {
         ) : <div class="skeleton" style={{ height: 120 }} />}
       </Card>
     </div>
+  )
+}
+
+function InverterDetails({ v }) {
+  const row = (label, value) => value == null ? null : <tr><td class="muted">{label}</td><td>{value}</td></tr>
+  return (
+    <details class="device-details">
+      <summary>Details</summary>
+      <table>
+        <tbody>
+          {row('Gesamtertrag', energy(v.total_wh))}
+          {row('Ertrag heute', kwh(v.day_wh))}
+          {row('String A', v.dc_voltage_a_v != null ? `${power(v.dc_power_a_w)} bei ${num(v.dc_voltage_a_v)} V` : null)}
+          {row('String B', v.dc_voltage_b_v != null ? `${power(v.dc_power_b_w)} bei ${num(v.dc_voltage_b_v)} V` : null)}
+          {row('Netzspannung', v.grid_voltage_v != null ? `${num(v.grid_voltage_v, 1)} V` : null)}
+          {row('Frequenz', v.frequency_hz != null ? `${num(v.frequency_hz, 2)} Hz` : null)}
+          {row('Temperatur', v.temperature_c != null ? `${num(v.temperature_c, 1)} °C` : null)}
+        </tbody>
+      </table>
+    </details>
   )
 }

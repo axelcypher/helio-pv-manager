@@ -3,6 +3,8 @@ charts have something to show before real data exists. Rows are tagged source='s
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import logging
 import math
 import time
@@ -34,11 +36,16 @@ def seed(db: Database, days: int, zone: ZoneInfo, end: float | None = None, step
                 now = site.now or site.step(t, 1.0)
                 surplus = now.get("sb30", 0) + now.get("sb40", 0) - now.get("house", 0) - (1500 if now.get("soc", 0) < 80 else 0)
                 amps = math.floor(surplus / 690)
-                if site.car.plugged:
-                    from datetime import datetime
-
-                    late = datetime.fromtimestamp(t, zone).hour in (23, 0, 1, 2, 3, 4, 5)
-                    site.wallbox.limit_a = 16 if late and site.car.need_wh > 4000 else (min(16, amps) if amps >= 6 else 0)
+                # "Nur Sonnenstrom" in the sunny months, "Sonne + etwas Netz" in winter, with
+                # the battery kept out of the car, as the app does
+                winter = datetime.fromtimestamp(t, zone).month in (11, 12, 1, 2)
+                if not site.car.plugged:
+                    site.wallbox.limit_a = 0
+                elif winter:
+                    site.wallbox.limit_a = max(6, min(16, amps))
+                else:
+                    site.wallbox.limit_a = min(16, amps) if amps >= 6 else 0
+                site.battery.hold = site.wallbox.limit_a >= 6
                 now = site.step(t, step)
                 for k in acc:
                     acc[k] += now[k] * step / 3600
@@ -74,7 +81,8 @@ def seed(db: Database, days: int, zone: ZoneInfo, end: float | None = None, step
             rows += 1
             # sessions
             if site.car.plugged and session is None:
-                session = {"start_ts": b, "energy_wh": 0.0, "pv_wh": 0.0, "bat_wh": 0.0, "max_power_w": 0.0}
+                mode = "minpv" if datetime.fromtimestamp(b, zone).month in (11, 12, 1, 2) else "pv"
+                session = {"start_ts": b, "energy_wh": 0.0, "pv_wh": 0.0, "bat_wh": 0.0, "max_power_w": 0.0, "mode": mode}
             if session is not None:
                 session["energy_wh"] += acc["ev"]
                 session["pv_wh"] += ev_pv
@@ -85,7 +93,7 @@ def seed(db: Database, days: int, zone: ZoneInfo, end: float | None = None, step
                     cost = grid / 1000 * 0.33 + (session["pv_wh"] + session["bat_wh"]) / 1000 * 0.0794
                     db.execute(
                         "INSERT INTO ev_sessions (start_ts, end_ts, energy_wh, pv_wh, bat_wh, max_power_w, mode, cost_eur, source) VALUES (?,?,?,?,?,?,?,?, 'sim')",
-                        (session["start_ts"], b, round(session["energy_wh"], 1), round(session["pv_wh"], 1), round(session["bat_wh"], 1), round(session["max_power_w"]), "pv", round(cost, 2)),
+                        (session["start_ts"], b, round(session["energy_wh"], 1), round(session["pv_wh"], 1), round(session["bat_wh"], 1), round(session["max_power_w"]), session["mode"], round(cost, 2)),
                     )
                     session = None
         for day in sorted(touched):
