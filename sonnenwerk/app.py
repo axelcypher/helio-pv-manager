@@ -81,7 +81,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             sim_task.cancel()
         db.close()
 
-    app = FastAPI(title="Sonnenwerk", version=__version__, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+    app = FastAPI(title="Helio", version=__version__, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
     app.state.engine = engine
     app.state.db = db
     app.state.settings = settings
@@ -340,7 +340,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
 
     @app.post("/api/notify/test")
     async def notify_test():
-        results = await engine.notifier.notify("test", "Testnachricht", "Wenn du das liest, funktionieren die Benachrichtigungen von Sonnenwerk.", force=True)
+        results = await engine.notifier.notify("test", "Testnachricht", "Wenn du das liest, funktionieren die Benachrichtigungen von Helio.", force=True)
         if not results:
             hint = " (E-Mail braucht zusätzlich den SMTP-Server, der noch nicht eingerichtet ist)" if not config.smtp_host else ""
             raise HTTPException(400, "Kein Kanal vollständig eingerichtet und aktiviert" + hint)

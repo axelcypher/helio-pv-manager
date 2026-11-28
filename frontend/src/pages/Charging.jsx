@@ -51,12 +51,12 @@ export function Charging({ live }) {
           <Stat big label="Vorgabe" value={ctl?.phase === 'test' ? 'Test läuft' : ctl?.target_a != null ? (ctl.target_a >= 6 ? `${num(ctl.target_a)} A` : 'Pause') : '–'} sub={wb ? `Wallbox nutzt ${num(wb.current_limit_a, 1)} A` : ''} />
           <Stat big label="Verfügbar fürs Auto" value={power(ctl?.available_w)} sub={`Start ab ${power(s.min_a * perAmp)}`} />
         </div>
-        {ctl?.fallback_detected && <Notice kind="warn">Die Wallbox lädt gerade nach ihrer eigenen Einstellung (Rückfallbetrieb) und folgt der App nicht. Das ist sicher: das Auto lädt wie ohne Sonnenwerk.</Notice>}
+        {ctl?.fallback_detected && <Notice kind="warn">Die Wallbox lädt gerade nach ihrer eigenen Einstellung (Rückfallbetrieb) und folgt der App nicht. Das ist sicher: das Auto lädt wie ohne Helio.</Notice>}
         {ctl?.storage_hold && !ctl?.storage_error && <Notice>Die Batterie ist gerade gesperrt, damit sie nicht ins Auto entlädt.</Notice>}
         {ctl?.storage_error && <Notice kind="warn">{ctl.storage_error}. Die App versucht es weiter.</Notice>}
-        {!data?.control_enabled && <Notice kind="warn">Die Ladesteuerung ist abgeschaltet, Sonnenwerk zeigt nur an. Die Wallbox lädt wie ohne App.</Notice>}
+        {!data?.control_enabled && <Notice kind="warn">Die Ladesteuerung ist abgeschaltet, Helio zeigt nur an. Die Wallbox lädt wie ohne App.</Notice>}
         {data?.control_enabled && !s.fallback_verified && (
-          <Notice kind="warn">Sicherheitsmodus: Solange nicht geprüft ist, dass die Wallbox ohne Sonnenwerk von selbst weiterlädt, pausiert die App das Auto nie, sondern lädt mindestens langsam. „Aus“ ist bis dahin gesperrt. Prüfen unter „Für Fachleute → Tests an der Wallbox → Rückfallverhalten testen“.</Notice>
+          <Notice kind="warn">Sicherheitsmodus: Solange nicht geprüft ist, dass die Wallbox ohne Helio von selbst weiterlädt, pausiert die App das Auto nie, sondern lädt mindestens langsam. „Aus“ ist bis dahin gesperrt. Prüfen unter „Für Fachleute → Tests an der Wallbox → Rückfallverhalten testen“.</Notice>
         )}
       </Card>
 
@@ -86,7 +86,7 @@ export function Charging({ live }) {
             onChange={(e) => save({ battery_priority_soc: Number(e.currentTarget.value) })} />
         </Field>
         {data?.storage_control_supported === false ? (
-          <div class="muted small">Die Batterie hängt am Hybrid-Wechselrichter (Sunny Tripower SE). Dort würde eine Sperre auch dessen Solarstrom abschalten, deshalb sperrt Sonnenwerk sie nicht aktiv. Ob die Batterie ins Auto entlädt, regelt dann der Wechselrichter selbst; die Einstellungen oben gelten für den Überschuss.</div>
+          <div class="muted small">Die Batterie hängt am Hybrid-Wechselrichter (Sunny Tripower SE). Dort würde eine Sperre auch dessen Solarstrom abschalten, deshalb sperrt Helio sie nicht aktiv. Ob die Batterie ins Auto entlädt, regelt dann der Wechselrichter selbst; die Einstellungen oben gelten für den Überschuss.</div>
         ) : (
           <>
             <Toggle checked={s.storage_control} onChange={(v) => save({ storage_control: v })} label="Batterie aktiv sperren, wenn sie nicht ins Auto entladen darf" />
@@ -114,7 +114,7 @@ export function Charging({ live }) {
       </Card>
 
       <Card title="Ausfallsicherheit" class="span-2">
-        <p class="muted">Fällt Sonnenwerk aus, lädt die Wallbox weiter wie bisher. {s.fallback_verified ? 'Der Rückfalltest ist bestanden.' : 'Der Rückfalltest steht noch aus, deshalb pausiert die App nie.'}</p>
+        <p class="muted">Fällt Helio aus, lädt die Wallbox weiter wie bisher. {s.fallback_verified ? 'Der Rückfalltest ist bestanden.' : 'Der Rückfalltest steht noch aus, deshalb pausiert die App nie.'}</p>
         <ul class="checks small">
           <li class={s.timeout_safe === true ? 'ok' : s.timeout_safe === false ? 'bad' : ''}>Lädt nach einem Verbindungsabbruch weiter: {s.timeout_safe === true ? 'ja' : s.timeout_safe === false ? 'nein, deshalb wartet die Wallbox so lange wie möglich (rund 18 Stunden) auf die App' : 'noch nicht geprüft; bis dahin wartet die Wallbox rund 18 Stunden auf die App, bevor sie ihr eigenes Verhalten nutzt'}</li>
           <li class={s.fallback_verified ? 'ok' : ''}>Lädt aus einer Pause von selbst wieder: {s.fallback_verified ? 'ja' : 'noch nicht bestätigt'}</li>

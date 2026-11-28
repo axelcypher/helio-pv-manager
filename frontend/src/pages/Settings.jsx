@@ -84,7 +84,7 @@ function Roofs({ roofs, save }) {
   }
   return (
     <>
-      <Card title="Eingänge der Wechselrichter" subtitle="Jeder Eingang (MPP-Tracker) hängt an einer Modulgruppe. Die Himmelsrichtung schätzt Sonnenwerk aus dem Tagesverlauf der letzten 14 Tage.">
+      <Card title="Eingänge der Wechselrichter" subtitle="Jeder Eingang (MPP-Tracker) hängt an einer Modulgruppe. Die Himmelsrichtung schätzt Helio aus dem Tagesverlauf der letzten 14 Tage.">
         {!ov ? <div class="skeleton" style={{ height: 120 }} /> : inputs.length === 0 ? <p class="muted">Noch keine Eingangsdaten. Sie erscheinen, sobald die Wechselrichter erreichbar sind.</p> : (
           <div class="table-wrap">
             <table class="stack-table">
@@ -206,7 +206,7 @@ function Devices({ devices, meta, live, save }) {
               </div>
               {(d.kind === 'sma_inverter' || d.kind === 'sma_hybrid') && <Toggle checked={!!d.grid_meter} onChange={(v) => upd(i, { grid_meter: v })} label="liefert Netzbezug und Einspeisung (vom Home Manager)" />}
               {writable && (
-                <Toggle checked={!!d.allow_writes} onChange={(v) => upd(i, { allow_writes: v })} label="Sonnenwerk darf an dieses Gerät schreiben (steuern)" />
+                <Toggle checked={!!d.allow_writes} onChange={(v) => upd(i, { allow_writes: v })} label="Helio darf an dieses Gerät schreiben (steuern)" />
               )}
               </details>
             </div>
@@ -220,7 +220,7 @@ function Devices({ devices, meta, live, save }) {
         </select>
         <button class="btn ghost" onClick={add}>Gerät hinzufügen</button>
       </div>
-      <p class="muted small">Netzbezug und Einspeisung kommen vom ersten Gerät, das sie liefert: Sunny Boy mit Netzwerten, dann Home Manager (Speedwire), dann Batteriespeicher. Steuern darf Sonnenwerk ein Gerät nur, wenn es hier freigegeben ist.</p>
+      <p class="muted small">Netzbezug und Einspeisung kommen vom ersten Gerät, das sie liefert: Sunny Boy mit Netzwerten, dann Home Manager (Speedwire), dann Batteriespeicher. Steuern darf Helio ein Gerät nur, wenn es hier freigegeben ist.</p>
     </Card>
   )
 }
@@ -268,7 +268,7 @@ function Notifications({ conf, meta, save }) {
       <Card title="Kanäle">
         <div class="channel">
           <Toggle checked={c.email.enabled && meta.smtp_configured} disabled={!meta.smtp_configured} onChange={(v) => setCh('email', { enabled: v })} label="E-Mail über das SMTP-Relay" />
-          <Field label="Empfänger (kommagetrennt)" hint={meta.smtp_configured ? `Absender ${meta.smtp_from}` : 'Noch nicht verfügbar: der Mailserver ist für Sonnenwerk noch nicht eingerichtet'}>
+          <Field label="Empfänger (kommagetrennt)" hint={meta.smtp_configured ? `Absender ${meta.smtp_from}` : 'Noch nicht verfügbar: der Mailserver ist für Helio noch nicht eingerichtet'}>
             <input value={(c.email.to || []).join(', ')} onInput={(e) => setCh('email', { to: e.currentTarget.value.split(',').map((x) => x.trim()).filter(Boolean) })} />
           </Field>
         </div>
@@ -329,7 +329,7 @@ function Import() {
   return (
     <>
       <Card title="Sunny-Portal-Export importieren" subtitle="CSV aus dem Sunny Portal (Energie und Leistung / Analyse), Tag, Monat oder Jahr">
-        <p class="muted small">Im Sunny Portal unter „Analyse Pro“ eine Woche als CSV exportieren (am besten mit Leistung, Netzbezug, Einspeisung und Batterie). Mehrere Wochen auf einmal auswählen geht. Zuerst zeigt Sonnenwerk, welche Spalten erkannt wurden. Eine Datei lässt sich nur einmal importieren, überlappende Wochen schaden nicht, und von Sonnenwerk selbst gemessene Werte werden nie überschrieben.</p>
+        <p class="muted small">Im Sunny Portal unter „Analyse Pro“ eine Woche als CSV exportieren (am besten mit Leistung, Netzbezug, Einspeisung und Batterie). Mehrere Wochen auf einmal auswählen geht. Zuerst zeigt Helio, welche Spalten erkannt wurden. Eine Datei lässt sich nur einmal importieren, überlappende Wochen schaden nicht, und von Helio selbst gemessene Werte werden nie überschrieben.</p>
         <input type="file" multiple accept=".csv,text/csv,text/plain" onChange={(e) => { setFiles([...e.currentTarget.files]); setPreviews(null); setResults(null); setErr(null) }} />
         <div class="btn-row">
           <button class="btn" disabled={!files.length || busy} onClick={() => send(false)}>Vorschau</button>
@@ -428,7 +428,7 @@ function System({ settings, meta, save }) {
         <ThemeSwitch />
       </Card>
       <Card title="Info">
-        <div class="muted small">Sonnenwerk {meta.version} · Anmeldung: {meta.auth === 'oidc' ? 'authentik (OIDC)' : 'keine (lokal)'} · {meta.simulation ? 'Simulationsmodus' : 'Echte Geräte'}</div>
+        <div class="muted small">Helio {meta.version} · Anmeldung: {meta.auth === 'oidc' ? 'authentik (OIDC)' : 'keine (lokal)'} · {meta.simulation ? 'Simulationsmodus' : 'Echte Geräte'}</div>
       </Card>
     </>
   )

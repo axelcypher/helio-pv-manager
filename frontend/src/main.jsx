@@ -59,13 +59,13 @@ function App() {
   const siteName = site?.name || 'der Anlage'
   const props = { live, params: route.params, site }
   const title = page.path === 'uebersicht' ? `Übersicht ${siteName}` : page.label
-  useEffect(() => { document.title = `${page.label} · Sonnenwerk` }, [page.path])
+  useEffect(() => { document.title = `${page.label} · Helio` }, [page.path])
   return (
     <>
       <header class="app-header">
-        <a class="app-brand" href="#/uebersicht" aria-label="Sonnenwerk, Übersicht">
+        <a class="app-brand" href="#/uebersicht" aria-label="Helio, Übersicht">
           <img src="/icon.svg" alt="" width="30" height="30" />
-          <span>Sonnenwerk</span>
+          <span>Helio</span>
         </a>
         <div class="app-site">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0119 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></svg>

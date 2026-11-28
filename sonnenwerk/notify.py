@@ -40,7 +40,7 @@ class EmailChannel(Channel):
 
     async def send(self, subject: str, text: str) -> None:
         msg = EmailMessage()
-        msg["Subject"] = f"Sonnenwerk: {subject}"
+        msg["Subject"] = f"Helio: {subject}"
         msg["From"] = self.config.smtp_from
         msg["To"] = ", ".join(self.conf["to"])
         body = text
