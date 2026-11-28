@@ -14,7 +14,7 @@ Failsafe design ("die Säule läuft ohne die App weiter wie bisher"):
   current, "Aus" cannot be chosen) and sets the longest timeout (65535 s), so a crash leaves
   the last current (at least the minimum) in place. If the timeout itself pauses the car,
   the longest timeout stays.
-- Every write needs SONNENWERK_CONTROL and the device's own `allow_writes`.
+- Every write needs HELIO_CONTROL and the device's own `allow_writes`.
 - The battery hold (SMA external setpoint) is stored in the database; a hold left behind by
   a crash is released on the next start, and a failed release is retried every poll.
 """
@@ -461,7 +461,7 @@ class ChargeController:
     # --- Option B: short tests on the real charger, previous state restored ---------------
     def start_test(self, kind: str, amps: float | None, duration: int) -> dict[str, Any]:
         if not self.enabled:
-            raise RuntimeError("Steuerung deaktiviert (SONNENWERK_CONTROL=false): keine Schreibtests")
+            raise RuntimeError("Steuerung deaktiviert (HELIO_CONTROL=false): keine Schreibtests")
         if self.wallbox is None:
             raise RuntimeError("Keine Wallbox konfiguriert")
         if not self.wallbox.writes_allowed:

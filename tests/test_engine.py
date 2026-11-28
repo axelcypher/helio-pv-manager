@@ -1,9 +1,9 @@
 import asyncio
 
-from sonnenwerk.config import Config
-from sonnenwerk.db import Database
-from sonnenwerk.engine import Engine
-from sonnenwerk.settings import Settings
+from helio.config import Config
+from helio.db import Database
+from helio.engine import Engine
+from helio.settings import Settings
 
 
 def _engine(tmp_path):

@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
-from sonnenwerk.devices import AbbTerraAC, SmaInverter, SmaStorage
-from sonnenwerk.simulator.server import ModbusTcpSimServer, Simulator
+from helio.devices import AbbTerraAC, SmaInverter, SmaStorage
+from helio.simulator.server import ModbusTcpSimServer, Simulator
 
 
 async def _serve(sim):
@@ -58,7 +58,7 @@ def test_drivers_against_simulator():
 
 
 def test_wallbox_timeout_falls_back():
-    from sonnenwerk.simulator.model import Wallbox
+    from helio.simulator.model import Wallbox
 
     wb = Wallbox(limit_a=0, fallback_a=16, comm_timeout_s=60, last_comm=1000.0)
     assert wb.effective_limit(1030) == 0
@@ -66,7 +66,7 @@ def test_wallbox_timeout_falls_back():
 
 
 def test_wallbox_timeout_keep_profile():
-    from sonnenwerk.simulator.model import Wallbox
+    from helio.simulator.model import Wallbox
 
     wb = Wallbox(limit_a=0, fallback_a=16, comm_timeout_s=60, last_comm=1000.0, timeout_behaviour="keep")
     assert wb.effective_limit(1100) == 0
@@ -75,8 +75,8 @@ def test_wallbox_timeout_keep_profile():
 def test_fallback_test_against_simulator_all_profiles():
     """The fallback test goes silent twice, once from charging and once from a pause, and
     reads back: verified only when the timeout neither pauses the car nor keeps a pause."""
-    from sonnenwerk.controller import ChargeController
-    from sonnenwerk.simulator.server import ModbusRtuOverTcpSimServer
+    from helio.controller import ChargeController
+    from helio.simulator.server import ModbusRtuOverTcpSimServer
 
     async def run(profile):
         sim = Simulator()
@@ -87,7 +87,7 @@ def test_fallback_test_against_simulator_all_profiles():
         conf = {"comm_timeout_s": 10, "fallback_a": 16, "max_a": 16}
         ctl = ChargeController(lambda: conf, on_fallback_result=results.append)
         ctl.wallbox = AbbTerraAC({"id": "wb", "host": "127.0.0.1", "port": port, "transport": "rtu_over_tcp", "allow_writes": True})
-        import sonnenwerk.controller as c
+        import helio.controller as c
 
         real_sleep = asyncio.sleep
 
@@ -140,7 +140,7 @@ def test_inverter_relays_grid_values():
 def test_speedwire_parser():
     import struct
 
-    from sonnenwerk.devices import parse_speedwire
+    from helio.devices import parse_speedwire
 
     obis = b"".join([
         bytes([0, 1, 4, 0]) + struct.pack(">I", 12345),  # import 1234.5 W
@@ -161,7 +161,7 @@ def test_speedwire_parser():
 def test_hybrid_driver_against_simulator():
     """Sunny Tripower SE: PV from both DC inputs, AC including the battery, no battery
     total counters (exception 02 on the real device)."""
-    from sonnenwerk.devices import SmaHybrid
+    from helio.devices import SmaHybrid
 
     async def main():
         sim = Simulator()
@@ -183,7 +183,7 @@ def test_hybrid_driver_against_simulator():
 
 
 def test_hybrid_house_balance_uses_ac_power():
-    from sonnenwerk.engine import _ac_power
+    from helio.engine import _ac_power
 
     hyb = {"hybrid": True, "power_w": 3000, "values": {"power_w": 3000, "ac_power_w": 4800, "discharge_w": 2000, "charge_w": 0}}
     assert _ac_power(hyb) == 4800

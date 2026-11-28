@@ -1,4 +1,4 @@
-# Sonnenwerk
+# Helio
 
 Dashboard und Ladesteuerung für die PV-Anlage: zeigt alles, was bisher das
 SMA Sunny Portal gezeigt hat (Live-Energiefluss, Tages-, Monats-, Jahres- und Gesamtwerte, je
@@ -26,7 +26,7 @@ Batterie das Auto mitladen darf und bis zu welchem Ladezustand, bis zu welchem S
 Vorrang hat, Phasen, Mindest-/Höchststrom. Optional sperrt die App die Batterie über die externe
 Leistungsvorgabe des Storage (40151/40149), wenn sie nicht ins Auto entladen soll.
 
-**Ausfallsicherheit** (`sonnenwerk/controller.py`):
+**Ausfallsicherheit** (`helio/controller.py`):
 
 - Die App stoppt nie eine Ladesitzung (4105h), sie pausiert nur mit einer Stromgrenze < 6 A.
 - Ohne angestecktes Auto und bei jedem Beenden setzt sie den Rückfallstrom (Standard 16 A = wie bisher).
@@ -44,20 +44,20 @@ Leistungsvorgabe des Storage (40151/40149), wenn sie nicht ins Auto entladen sol
   Batteriewechselrichter (Sunny Boy Storage). Am Hybrid (Sunny Tripower SE) begrenzt die Vorgabe
   den ganzen AC-Ausgang samt PV, deshalb sperrt die App dort nicht. Die Sperre wird jede Minute
   erneuert, bei weiterer Entladung schneller; wirkt sie nicht, meldet die App das.
-- `SONNENWERK_CONTROL=false` schaltet alle Schreibzugriffe ab (nur Anzeige).
+- `HELIO_CONTROL=false` schaltet alle Schreibzugriffe ab (nur Anzeige).
 
 ## Simulator
 
-`python -m sonnenwerk.simulator` startet Modbus-TCP-Server für alle vier Geräte (Ports 1502–1505)
+`python -m helio.simulator` startet Modbus-TCP-Server für alle vier Geräte (Ports 1502–1505)
 mit realistischen Tageskurven (Sonnenstand, Wolken, Haushalt, Auto mit Ankunftszeiten, Batterie,
-Wallbox inkl. Timeout). Mit `SONNENWERK_SIMULATION=true` zeigen die Standardadressen auf den
+Wallbox inkl. Timeout). Mit `HELIO_SIMULATION=true` zeigen die Standardadressen auf den
 Simulator, und alle geschriebenen Werte sind als `sim` markiert; *Einstellungen → System* löscht
-sie, sobald die echten Geräte angebunden sind. `SONNENWERK_SIM_SEED_DAYS=N` füllt eine leere
+sie, sobald die echten Geräte angebunden sind. `HELIO_SIM_SEED_DAYS=N` füllt eine leere
 Datenbank mit N Tagen simulierter Historie.
 
 ## Daten
 
-SQLite (`/data/sonnenwerk.db`, WAL): Live-Werte im Speicher (alle 5 s, 6 h), Fünf-Minuten-Werte,
+SQLite (`/data/helio.db`, WAL): Live-Werte im Speicher (alle 5 s, 6 h), Fünf-Minuten-Werte,
 Tageswerte; Monate, Jahre, Gesamt sind Summen der Tage. Energie aus den Gerätezählern, wo möglich,
 sonst integriert. Rund 330 Byte pro Fünf-Minuten-Zeile, etwa 30–40 MB pro Jahr; der aktuelle
 Bedarf steht unter *Einstellungen → System*. Aufbewahrung ist einstellbar (Standard: unbegrenzt).
@@ -76,33 +76,33 @@ Aufschlag und MwSt.; ein fester Preis und die Einspeisevergütung lassen sich ei
 
 | Variable | Bedeutung | Standard |
 | --- | --- | --- |
-| `SONNENWERK_DATA_DIR` | Datenverzeichnis | `/data` |
-| `SONNENWERK_SIMULATION` | Simulationsmodus | `false` |
-| `SONNENWERK_SIMULATOR_HOST` | Host des Simulators | `127.0.0.1` |
-| `SONNENWERK_SIM_SEED_DAYS` | simulierte Historie für leere DB | `0` |
-| `SONNENWERK_EMBEDDED_SIMULATOR` | Simulator im selben Prozess (Entwicklung) | `false` |
-| `SONNENWERK_CONTROL` | Ladesteuerung/Schreibzugriffe | `true` |
-| `SONNENWERK_POLL_INTERVAL` | Abfrageintervall in s | `5` |
-| `SONNENWERK_FETCH_PRICES` | Börsenpreise abrufen | `true` |
-| `SONNENWERK_PUBLIC_URL` | Link in Benachrichtigungen | leer |
+| `HELIO_DATA_DIR` | Datenverzeichnis | `/data` |
+| `HELIO_SIMULATION` | Simulationsmodus | `false` |
+| `HELIO_SIMULATOR_HOST` | Host des Simulators | `127.0.0.1` |
+| `HELIO_SIM_SEED_DAYS` | simulierte Historie für leere DB | `0` |
+| `HELIO_EMBEDDED_SIMULATOR` | Simulator im selben Prozess (Entwicklung) | `false` |
+| `HELIO_CONTROL` | Ladesteuerung/Schreibzugriffe | `true` |
+| `HELIO_POLL_INTERVAL` | Abfrageintervall in s | `5` |
+| `HELIO_FETCH_PRICES` | Börsenpreise abrufen | `true` |
+| `HELIO_PUBLIC_URL` | Link in Benachrichtigungen | leer |
 | `TZ` | Zeitzone | `Europe/Berlin` |
 | `TRUST_PROXY_HEADERS` | `X-Forwarded-*` vertrauen (hinter Traefik) | `false` |
 | `SECRET_KEY` | Signatur der Sitzungs-Cookies | zufällig je Start |
 | `AUTH_MODE` | `none` oder `oidc` | `none` |
 | `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_DISCOVERY_URL` | authentik-Provider; Redirect-URI `https://<host>/auth/callback` | leer |
 | `OIDC_ALLOWED_GROUP` | nur diese Gruppe darf sich anmelden | leer |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_STARTTLS` | SMTP-Relay | `sonnenwerk@localhost` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_STARTTLS` | SMTP-Relay | `helio@localhost` |
 
 Benachrichtigungen: E-Mail, Discord-Webhook, Telegram-Bot (weitere Kanäle: eine Klasse in
-`sonnenwerk/notify.py`). Regeln und Empfänger in der Oberfläche.
+`helio/notify.py`). Regeln und Empfänger in der Oberfläche.
 
 ## Entwicklung
 
 ```bash
 python -m venv .venv && . .venv/bin/activate && pip install -r requirements-dev.txt
 cd frontend && npm ci && npm run build && cd ..
-SONNENWERK_DATA_DIR=./data SONNENWERK_SIMULATION=true SONNENWERK_EMBEDDED_SIMULATOR=true \
-  SONNENWERK_SIM_SEED_DAYS=60 python -m sonnenwerk   # http://localhost:8080
+HELIO_DATA_DIR=./data HELIO_SIMULATION=true HELIO_EMBEDDED_SIMULATOR=true \
+  HELIO_SIM_SEED_DAYS=60 python -m helio   # http://localhost:8080
 python -m pytest
 ```
 
@@ -112,5 +112,5 @@ API-Dokumentation: `/api/docs`.
 ## Betrieb
 
 Image `ghcr.io/axelcypher/helio:sha-<commit>` (CI: `.github/workflows/container-image.yml`).
-Deployment über `owner/gitops` (`apps/docker/sonnenwerk/`), Doku in
+Deployment über `owner/gitops` (`apps/docker/helio/`), Doku in
 der Betriebsdoku

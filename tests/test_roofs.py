@@ -4,10 +4,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from sonnenwerk.db import Database
-from sonnenwerk.energy import Accumulator, pv_inputs, write_inputs
-from sonnenwerk.stats import Stats
-from sonnenwerk.validation import Invalid, check_roofs
+from helio.db import Database
+from helio.energy import Accumulator, pv_inputs, write_inputs
+from helio.stats import Stats
+from helio.validation import Invalid, check_roofs
 
 from test_api import make
 
@@ -89,7 +89,7 @@ def test_site_commissioned_date(tmp_path, value, ok):
 
 
 def test_roof_overview_auto_areas_do_not_clash():
-    from sonnenwerk.app import roof_overview
+    from helio.app import roof_overview
 
     class Eng:
         zone = TZ

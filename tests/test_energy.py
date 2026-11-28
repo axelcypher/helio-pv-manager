@@ -1,7 +1,7 @@
 from zoneinfo import ZoneInfo
 
-from sonnenwerk.db import Database
-from sonnenwerk.energy import Accumulator, split_ev
+from helio.db import Database
+from helio.energy import Accumulator, split_ev
 
 TZ = ZoneInfo("Europe/Berlin")
 

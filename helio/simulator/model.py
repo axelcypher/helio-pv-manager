@@ -156,7 +156,7 @@ class Wallbox:
     # what the charger does after the communication timeout: "fallback" returns to
     # fallback_a, "keep" keeps the last written limit, "zero" pauses (0 A). ABB documents
     # none of them, so the controller is tested against all three
-    timeout_behaviour: str = field(default_factory=lambda: os.environ.get("SONNENWERK_SIM_WALLBOX_TIMEOUT", "fallback"))
+    timeout_behaviour: str = field(default_factory=lambda: os.environ.get("HELIO_SIM_WALLBOX_TIMEOUT", "fallback"))
 
     def effective_limit(self, now: float) -> float:
         if self.last_comm and now - self.last_comm > self.comm_timeout_s and self.timeout_behaviour != "keep":

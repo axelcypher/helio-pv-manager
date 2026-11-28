@@ -1,4 +1,4 @@
-from sonnenwerk.modbus import decode, encode_u32
+from helio.modbus import decode, encode_u32
 
 
 def test_decode_nan_and_sign():

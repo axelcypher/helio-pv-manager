@@ -1,4 +1,4 @@
-"""python -m sonnenwerk  -> web app + engine (uvicorn)."""
+"""python -m helio  -> web app + engine (uvicorn)."""
 
 import logging
 import os

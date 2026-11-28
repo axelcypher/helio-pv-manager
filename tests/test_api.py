@@ -1,12 +1,12 @@
 from fastapi.testclient import TestClient
 
-from sonnenwerk.app import create_app
-from sonnenwerk.config import Config
+from helio.app import create_app
+from helio.config import Config
 
 
 def make(tmp_path, **kw):
     cfg = Config(data_dir=str(tmp_path), simulation=True, fetch_prices=False, **kw)
-    return TestClient(create_app(cfg, start_engine=False), headers={"X-Sonnenwerk": "1"})
+    return TestClient(create_app(cfg, start_engine=False), headers={"X-Helio": "1"})
 
 
 def test_health_and_settings(tmp_path):
@@ -100,7 +100,7 @@ def test_oidc_incomplete_refuses_to_start(tmp_path):
 def test_notify_error_hides_token():
     import httpx
 
-    from sonnenwerk.notify import _safe_error
+    from helio.notify import _safe_error
 
     req = httpx.Request("POST", "https://api.telegram.org/botSECRET/sendMessage")
     exc = httpx.HTTPStatusError("bad for url https://api.telegram.org/botSECRET/sendMessage", request=req, response=httpx.Response(401, request=req))
@@ -114,7 +114,7 @@ def test_simulated_device_list_is_kept_apart(tmp_path):
         devs[0]["name"] = "Sim-Name"
         assert c.put("/api/settings/devices", json=devs).status_code == 200
     real = Config(data_dir=str(tmp_path), simulation=False, fetch_prices=False)
-    with TestClient(create_app(real, start_engine=False), headers={"X-Sonnenwerk": "1"}) as c:
+    with TestClient(create_app(real, start_engine=False), headers={"X-Helio": "1"}) as c:
         devs = c.get("/api/settings").json()["settings"]["devices"]
         assert devs[0]["host"] == "192.0.2.10" and devs[0]["name"] == "Sunny Boy 3.0"
 
@@ -132,8 +132,8 @@ def test_validation_rejects_implausible_values(tmp_path):
 
 
 def test_charging_settings_apart_in_simulation(tmp_path):
-    from sonnenwerk.db import Database
-    from sonnenwerk.settings import Settings
+    from helio.db import Database
+    from helio.settings import Settings
 
     db = Database(str(tmp_path / "x.db"))
     sim = Settings(db, Config(data_dir=str(tmp_path), simulation=True))
@@ -144,3 +144,26 @@ def test_charging_settings_apart_in_simulation(tmp_path):
     db.execute("UPDATE settings SET value=? WHERE key='charging@sim'", ('{"mode": "now", "old_key": 1}',))
     fresh = Settings(db, Config(data_dir=str(tmp_path), simulation=True))
     assert "old_key" not in fresh.get("charging")
+
+
+def test_legacy_env_names(monkeypatch):
+    import importlib, os
+    monkeypatch.setenv("SONNENWERK_POLL_INTERVAL", "7")
+    monkeypatch.delenv("HELIO_POLL_INTERVAL", raising=False)
+    import helio.config as config
+    importlib.reload(config)
+    try:
+        assert config.Config().poll_interval == 7.0
+    finally:
+        os.environ.pop("HELIO_POLL_INTERVAL", None)
+        importlib.reload(config)
+
+
+def test_legacy_database_is_moved(tmp_path, monkeypatch):
+    from helio.config import Config
+    (tmp_path / "sonnenwerk.db").write_bytes(b"x")
+    (tmp_path / "sonnenwerk.db-wal").write_bytes(b"w")
+    monkeypatch.setenv("HELIO_DATA_DIR", str(tmp_path))
+    path = Config().db_path
+    assert path.endswith("helio.db") and (tmp_path / "helio.db").read_bytes() == b"x"
+    assert (tmp_path / "helio.db-wal").exists() and not (tmp_path / "sonnenwerk.db").exists()

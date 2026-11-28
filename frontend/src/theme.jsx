@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'preact/hooks'
 import { Segmented } from './components/ui'
 
-const KEY = 'sonnenwerk-theme'
+const KEY = 'helio-theme'
 
 /** Dark unless the viewer chose light (stored per browser). */
 function read() {
-  try { return localStorage.getItem(KEY) === 'light' ? 'light' : 'dark' } catch { return 'dark' }
+  try { return (localStorage.getItem(KEY) || localStorage.getItem('sonnenwerk-theme')) === 'light' ? 'light' : 'dark' } catch { return 'dark' }
 }
 
 function store(value) {
@@ -16,7 +16,7 @@ export function applyTheme(value = read()) {
   document.documentElement.dataset.theme = value
   const meta = document.querySelector('meta[name="theme-color"]')
   if (meta) meta.setAttribute('content', value === 'light' ? '#f0f0f0' : '#111111')
-  window.dispatchEvent(new Event('sonnenwerk-theme'))
+  window.dispatchEvent(new Event('helio-theme'))
 }
 
 /** Increments whenever the colours change, so charts redraw with the new tokens. */
@@ -24,8 +24,8 @@ export function useThemeVersion() {
   const [v, setV] = useState(0)
   useEffect(() => {
     const bump = () => setV((x) => x + 1)
-    window.addEventListener('sonnenwerk-theme', bump)
-    return () => window.removeEventListener('sonnenwerk-theme', bump)
+    window.addEventListener('helio-theme', bump)
+    return () => window.removeEventListener('helio-theme', bump)
   }, [])
   return v
 }
@@ -34,8 +34,8 @@ function useTheme() {
   const [value, setValue] = useState(read)
   useEffect(() => {
     const on = () => setValue(read())
-    window.addEventListener('sonnenwerk-theme', on)
-    return () => window.removeEventListener('sonnenwerk-theme', on)
+    window.addEventListener('helio-theme', on)
+    return () => window.removeEventListener('helio-theme', on)
   }, [])
   const change = (v) => { store(v); applyTheme(v); setValue(v) }
   return [value, change]

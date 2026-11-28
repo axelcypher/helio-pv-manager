@@ -3,8 +3,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from sonnenwerk.db import Database
-from sonnenwerk.importer import ImportError_, run_import
+from helio.db import Database
+from helio.importer import ImportError_, run_import
 
 TZ = ZoneInfo("Europe/Berlin")
 

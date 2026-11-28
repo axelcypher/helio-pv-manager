@@ -1,6 +1,6 @@
 import asyncio
 
-from sonnenwerk.controller import ChargeController, ControlState, surplus_for_car, target_current
+from helio.controller import ChargeController, ControlState, surplus_for_car, target_current
 
 CONF = {
     "mode": "pv", "phases": 3, "min_a": 6, "max_a": 16, "voltage": 230,
@@ -163,7 +163,7 @@ def _storage_snap(**kw):
 
 
 def test_battery_hold_persists_and_release_is_retried():
-    from sonnenwerk.db import Database
+    from helio.db import Database
 
     async def main():
         db = Database(":memory:")
@@ -263,7 +263,7 @@ def test_battery_hold_is_renewed_and_reported_when_ineffective():
 
 
 def test_hold_from_other_device_is_not_released_on_this_one():
-    from sonnenwerk.db import Database
+    from helio.db import Database
 
     async def main():
         db = Database(":memory:")
@@ -286,7 +286,7 @@ class ConfWallbox(FakeWallbox):
 def test_test_result_counts_only_for_the_tested_charger():
     """A fallback test passed on the simulator must not allow pausing the real charger."""
     async def main():
-        sim_id = "sonnenwerk-sim:1505/1/rtu_over_tcp/abb_v1.7"
+        sim_id = "helio-sim:1505/1/rtu_over_tcp/abb_v1.7"
         conf = {**CONF, "fallback_device": sim_id}
         ctl = ChargeController(lambda: conf)
         ctl.wallbox = ConfWallbox("192.0.2.90")
@@ -300,7 +300,7 @@ def test_test_result_counts_only_for_the_tested_charger():
 
 
 def test_restore_writes_back_the_original_timeout():
-    from sonnenwerk.db import Database
+    from helio.db import Database
 
     async def main():
         conf = {**CONF, "timeout_safe": None}

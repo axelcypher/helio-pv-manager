@@ -10,6 +10,11 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+# The app was called Sonnenwerk until 28.11.2026: old SONNENWERK_* variables keep working.
+for _key, _value in list(os.environ.items()):
+    if _key.startswith("SONNENWERK_"):
+        os.environ.setdefault("HELIO_" + _key[len("SONNENWERK_"):], _value)
+
 
 def _bool(name: str, default: bool = False) -> bool:
     value = os.environ.get(name)
@@ -27,16 +32,16 @@ def _int(name: str, default: int) -> int:
 
 @dataclass(frozen=True)
 class Config:
-    data_dir: str = field(default_factory=lambda: os.environ.get("SONNENWERK_DATA_DIR", "./data"))
+    data_dir: str = field(default_factory=lambda: os.environ.get("HELIO_DATA_DIR", "./data"))
     timezone: str = field(default_factory=lambda: os.environ.get("TZ", "Europe/Berlin") or "Europe/Berlin")
     # simulation: the device addresses default to the bundled simulator and the rows written
     # are tagged source='sim', so they can be purged once the real devices are connected
-    simulation: bool = field(default_factory=lambda: _bool("SONNENWERK_SIMULATION", False))
-    simulator_host: str = field(default_factory=lambda: os.environ.get("SONNENWERK_SIMULATOR_HOST", "127.0.0.1"))
-    simulator_port: int = field(default_factory=lambda: int(os.environ.get("SONNENWERK_SIMULATOR_PORT", "1502") or 1502))
+    simulation: bool = field(default_factory=lambda: _bool("HELIO_SIMULATION", False))
+    simulator_host: str = field(default_factory=lambda: os.environ.get("HELIO_SIMULATOR_HOST", "127.0.0.1"))
+    simulator_port: int = field(default_factory=lambda: int(os.environ.get("HELIO_SIMULATOR_PORT", "1502") or 1502))
     # seed this many days of simulated history into an empty database (simulation only)
-    sim_seed_days: int = field(default_factory=lambda: _int("SONNENWERK_SIM_SEED_DAYS", 0))
-    poll_interval: float = field(default_factory=lambda: min(30.0, max(1.0, float(os.environ.get("SONNENWERK_POLL_INTERVAL", "5") or 5))))
+    sim_seed_days: int = field(default_factory=lambda: _int("HELIO_SIM_SEED_DAYS", 0))
+    poll_interval: float = field(default_factory=lambda: min(30.0, max(1.0, float(os.environ.get("HELIO_POLL_INTERVAL", "5") or 5))))
     secret_key: str = field(default_factory=lambda: os.environ.get("SECRET_KEY", ""))
     trust_proxy_headers: bool = field(default_factory=lambda: _bool("TRUST_PROXY_HEADERS", False))
     # auth: "none" (local, default) or "oidc" (authentik)
@@ -52,16 +57,23 @@ class Config:
     smtp_username: str = field(default_factory=lambda: os.environ.get("SMTP_USERNAME", ""))
     smtp_password: str = field(default_factory=lambda: os.environ.get("SMTP_PASSWORD", ""))
     smtp_starttls: bool = field(default_factory=lambda: _bool("SMTP_STARTTLS", False))
-    smtp_from: str = field(default_factory=lambda: os.environ.get("SMTP_FROM", "sonnenwerk@localhost"))
-    public_url: str = field(default_factory=lambda: os.environ.get("SONNENWERK_PUBLIC_URL", ""))
-    price_api_url: str = field(default_factory=lambda: os.environ.get("SONNENWERK_PRICE_API", "https://api.energy-charts.info/v2/price"))
-    fetch_prices: bool = field(default_factory=lambda: _bool("SONNENWERK_FETCH_PRICES", True))
+    smtp_from: str = field(default_factory=lambda: os.environ.get("SMTP_FROM", "helio@localhost"))
+    public_url: str = field(default_factory=lambda: os.environ.get("HELIO_PUBLIC_URL", ""))
+    price_api_url: str = field(default_factory=lambda: os.environ.get("HELIO_PRICE_API", "https://api.energy-charts.info/v2/price"))
+    fetch_prices: bool = field(default_factory=lambda: _bool("HELIO_FETCH_PRICES", True))
     # the charging controller and every Modbus write; off = read-only monitoring
-    control_enabled: bool = field(default_factory=lambda: _bool("SONNENWERK_CONTROL", True))
+    control_enabled: bool = field(default_factory=lambda: _bool("HELIO_CONTROL", True))
 
     @property
     def db_path(self) -> str:
-        return os.path.join(self.data_dir, "sonnenwerk.db")
+        path = os.path.join(self.data_dir, "helio.db")
+        legacy = os.path.join(self.data_dir, "sonnenwerk.db")
+        # database of the Sonnenwerk era: move it (with its WAL files) before the first connection
+        if not os.path.exists(path) and os.path.exists(legacy):
+            for suffix in ("", "-wal", "-shm"):
+                if os.path.exists(legacy + suffix):
+                    os.replace(legacy + suffix, path + suffix)
+        return path
 
     @property
     def oidc_enabled(self) -> bool:

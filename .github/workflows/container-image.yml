@@ -86,28 +86,28 @@ jobs:
   update-deployment-repository:
     name: Update image tag im Deployment-Repository
     needs: build
-    # optional: set SONNENWERK_DEPLOY_REPOSITORY (e.g. owner/gitops),
-    # SONNENWERK_DEPLOY_ENV_FILE and the secret SONNENWERK_DEPLOY_TOKEN
-    if: ${{ github.event_name != 'pull_request' && vars.SONNENWERK_DEPLOY_REPOSITORY != '' && github.ref == 'refs/heads/main' }}
+    # optional: set HELIO_DEPLOY_REPOSITORY (e.g. owner/gitops),
+    # HELIO_DEPLOY_ENV_FILE and the secret HELIO_DEPLOY_TOKEN
+    if: ${{ github.event_name != 'pull_request' && vars.HELIO_DEPLOY_REPOSITORY != '' && github.ref == 'refs/heads/main' }}
     runs-on: ${{ vars.CI_RUNNER == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
     permissions:
       contents: read
     env:
-      TARGET_REPOSITORY: ${{ vars.SONNENWERK_DEPLOY_REPOSITORY }}
-      TARGET_ENV_FILE: ${{ vars.SONNENWERK_DEPLOY_ENV_FILE || 'apps/docker/sonnenwerk/prod.env' }}
+      TARGET_REPOSITORY: ${{ vars.HELIO_DEPLOY_REPOSITORY }}
+      TARGET_ENV_FILE: ${{ vars.HELIO_DEPLOY_ENV_FILE || 'apps/docker/helio/prod.env' }}
       TAG: ${{ needs.build.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.TARGET_REPOSITORY }}
-          token: ${{ secrets.SONNENWERK_DEPLOY_TOKEN }}
+          token: ${{ secrets.HELIO_DEPLOY_TOKEN }}
           path: deploy
-      - name: Bump SONNENWERK_IMAGE_VERSION
+      - name: Bump HELIO_IMAGE_VERSION
         working-directory: deploy
         run: |
-          sed -i "s/^SONNENWERK_IMAGE_VERSION=.*/SONNENWERK_IMAGE_VERSION=${TAG}/" "$TARGET_ENV_FILE"
+          sed -i "s/^HELIO_IMAGE_VERSION=.*/HELIO_IMAGE_VERSION=${TAG}/" "$TARGET_ENV_FILE"
           git diff --quiet && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore(sonnenwerk): image ${TAG}"
+          git commit -am "chore(helio): image ${TAG}"
           git push

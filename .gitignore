@@ -4,7 +4,7 @@ __pycache__/
 /data/
 frontend/node_modules/
 frontend/dist/
-sonnenwerk/static/
+helio/static/
 .pytest_cache/
 *.db
 *.db-*

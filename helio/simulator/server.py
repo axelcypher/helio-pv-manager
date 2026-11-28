@@ -1,6 +1,6 @@
 """Modbus TCP servers for the simulated devices.
 
-    python -m sonnenwerk.simulator [--host 0.0.0.0] [--base-port 1502]
+    python -m helio.simulator [--host 0.0.0.0] [--base-port 1502]
 
 Ports (base 1502): 1502 Sunny Boy 3.0, 1503 Sunny Boy 4.0, 1504 Sunny Tripower 8.0 SE (PV und Batterie)
 (with the grid values of the Sunny Home Manager), 1505 ABB Terra AC.
@@ -17,7 +17,7 @@ from typing import Callable
 
 from .model import Site, input_share
 
-log = logging.getLogger("sonnenwerk.simulator")
+log = logging.getLogger("helio.simulator")
 
 
 def u32(v: float) -> list[int]:

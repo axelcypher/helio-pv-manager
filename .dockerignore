@@ -2,6 +2,6 @@
 .git
 data
 frontend/node_modules
-sonnenwerk/static
+helio/static
 **/__pycache__
 .pytest_cache

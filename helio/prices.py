@@ -41,7 +41,7 @@ def parse_price_response(data: dict[str, Any]) -> list[tuple[int, float]]:
 async def fetch_prices(db: Database, url: str, zone: ZoneInfo, days_back: int = 1) -> int:
     today = datetime.now(zone).date()
     params = {"bzn": "DE-LU", "start": (today - timedelta(days=days_back)).isoformat(), "end": (today + timedelta(days=1)).isoformat()}
-    async with httpx.AsyncClient(timeout=20, headers={"User-Agent": "sonnenwerk/0.1"}) as client:
+    async with httpx.AsyncClient(timeout=20, headers={"User-Agent": "helio/0.1"}) as client:
         r = await client.get(url, params=params)
         r.raise_for_status()
         rows = parse_price_response(r.json())

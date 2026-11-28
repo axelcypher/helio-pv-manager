@@ -66,7 +66,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             from .simulator.seed import seed
 
             await asyncio.to_thread(seed, db, config.sim_seed_days, engine.zone)
-        if os.environ.get("SONNENWERK_EMBEDDED_SIMULATOR", "").lower() in {"1", "true", "yes"}:
+        if os.environ.get("HELIO_EMBEDDED_SIMULATOR", "").lower() in {"1", "true", "yes"}:
             from .simulator.server import run as run_sim
 
             sim_task = asyncio.create_task(run_sim("127.0.0.1", config.simulator_port))
@@ -94,7 +94,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             log.warning("SECRET_KEY fehlt: Anmeldungen gelten nur bis zum nächsten Neustart")
     app.add_middleware(AuthMiddleware, config=config)
     app.add_middleware(
-        SessionMiddleware, secret_key=secret, session_cookie="sonnenwerk_session",
+        SessionMiddleware, secret_key=secret, session_cookie="helio_session",
         https_only=config.oidc_enabled, same_site="lax", max_age=30 * 86400,
     )
 
@@ -103,7 +103,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         # every changing API call comes from the web UI with this header; a plain
         # cross-site form or fetch without CORS preflight cannot set it
         if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
-            if request.headers.get("x-sonnenwerk") != "1":
+            if request.headers.get("x-helio") != "1":
                 return JSONResponse({"detail": "Anfrage ohne Kennung der Web-Oberfläche abgelehnt"}, status_code=403)
         return await call_next(request)
     app.include_router(build_router(config))

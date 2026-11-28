@@ -101,7 +101,7 @@ class Driver:
         self.conf = conf
         self.id = conf["id"]
         self.name = conf.get("name") or conf["id"]
-        # writes to this device need its own switch on top of SONNENWERK_CONTROL; real
+        # writes to this device need its own switch on top of HELIO_CONTROL; real
         # devices start with it off until the write test passed (Option B)
         self.writes_allowed = bool(conf.get("allow_writes", False))
         self.conn = ModbusDevice(

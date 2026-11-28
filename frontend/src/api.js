@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useCallback } from 'preact/hooks'
 
 export async function api(path, options = {}) {
-  const opts = { ...options, headers: { 'X-Sonnenwerk': '1', ...(options.headers || {}) } }
+  const opts = { ...options, headers: { 'X-Helio': '1', ...(options.headers || {}) } }
   if (opts.body && !(opts.body instanceof FormData) && typeof opts.body !== 'string') {
     opts.body = JSON.stringify(opts.body)
     opts.headers['Content-Type'] = 'application/json'
