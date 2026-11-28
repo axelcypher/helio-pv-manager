@@ -129,3 +129,18 @@ def test_validation_rejects_implausible_values(tmp_path):
         ok = {"discord": {"enabled": False, "webhook": "https://discord.com/api/webhooks/123/abc_DEF-1"}}
         assert c.put("/api/settings/notifications", json=ok).status_code == 200
         assert c.post("/api/charging/test", json={"kind": "current", "amps": 30}).status_code == 400
+
+
+def test_charging_settings_apart_in_simulation(tmp_path):
+    from sonnenwerk.db import Database
+    from sonnenwerk.settings import Settings
+
+    db = Database(str(tmp_path / "x.db"))
+    sim = Settings(db, Config(data_dir=str(tmp_path), simulation=True))
+    sim.set("charging", {"fallback_verified": True, "storage_control": True})
+    live = Settings(db, Config(data_dir=str(tmp_path), simulation=False))
+    assert not live.get("charging")["fallback_verified"] and not live.get("charging")["storage_control"]
+    # a key removed from the defaults does not block saving
+    db.execute("UPDATE settings SET value=? WHERE key='charging@sim'", ('{"mode": "now", "old_key": 1}',))
+    fresh = Settings(db, Config(data_dir=str(tmp_path), simulation=True))
+    assert "old_key" not in fresh.get("charging")

@@ -116,7 +116,7 @@ export function Charging({ live }) {
       <Card title="Ausfallsicherheit" class="span-2">
         <p class="muted">Fällt Sonnenwerk aus, lädt die Wallbox weiter wie bisher. {s.fallback_verified ? 'Der Rückfalltest ist bestanden.' : 'Der Rückfalltest steht noch aus, deshalb pausiert die App nie.'}</p>
         <ul class="checks small">
-          <li class={s.timeout_safe === true ? 'ok' : s.timeout_safe === false ? 'bad' : ''}>Lädt nach einem Verbindungsabbruch weiter: {s.timeout_safe === true ? 'ja' : s.timeout_safe === false ? 'nein, deshalb wartet die Wallbox so lange wie möglich auf die App' : 'noch nicht geprüft'}</li>
+          <li class={s.timeout_safe === true ? 'ok' : s.timeout_safe === false ? 'bad' : ''}>Lädt nach einem Verbindungsabbruch weiter: {s.timeout_safe === true ? 'ja' : s.timeout_safe === false ? 'nein, deshalb wartet die Wallbox so lange wie möglich (rund 18 Stunden) auf die App' : 'noch nicht geprüft; bis dahin wartet die Wallbox rund 18 Stunden auf die App, bevor sie ihr eigenes Verhalten nutzt'}</li>
           <li class={s.fallback_verified ? 'ok' : ''}>Lädt aus einer Pause von selbst wieder: {s.fallback_verified ? 'ja' : 'noch nicht bestätigt'}</li>
         </ul>
         <details class="expert">

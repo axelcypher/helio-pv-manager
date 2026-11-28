@@ -309,7 +309,11 @@ def test_restore_writes_back_the_original_timeout():
         await ctl.tick(snap(0, 500, wallbox={"plugged": False, "current_limit_a": 16, "comm_timeout_s": 60}), now=1)
         assert ctl.wallbox.timeout == 65535
         await ctl.restore()
-        assert ctl.wallbox.timeout == 60 and ctl.wallbox.writes[-1] == 16
+        # not proven safe: the longest timeout stays, a short one could pause the car
+        assert ctl.wallbox.timeout == 65535 and ctl.wallbox.writes[-1] == 16
+        conf.update(timeout_safe=True, fallback_device="192.0.2.90:8080/1/rtu_over_tcp/abb_v1.7")
+        await ctl.restore()
+        assert ctl.wallbox.timeout == 60
 
     asyncio.run(main())
 

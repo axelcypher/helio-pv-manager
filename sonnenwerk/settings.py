@@ -112,6 +112,11 @@ def defaults(config: Config) -> dict[str, Any]:
     }
 
 
+# stored apart in simulation: the simulator addresses and the charging settings (with the
+# simulator's test results and storage_control) never leak into the live operation
+SIM_APART = ("devices", "charging")
+
+
 def _merge(base: Any, override: Any) -> Any:
     if isinstance(base, dict) and isinstance(override, dict):
         out = dict(base)
@@ -132,7 +137,7 @@ class Settings:
     def _db_key(self, key: str) -> str:
         """The simulated device list is stored apart, so switching off the simulation brings
         back the real devices instead of the simulator addresses."""
-        return f"{key}@sim" if key == "devices" and self.config.simulation else key
+        return f"{key}@sim" if key in SIM_APART and self.config.simulation else key
 
     def on_change(self, callback) -> None:
         self._listeners.append(callback)
@@ -140,12 +145,18 @@ class Settings:
     def all(self) -> dict[str, Any]:
         if self._cache is None:
             rows = {r["key"]: json.loads(r["value"]) for r in self.db.query("SELECT key, value FROM settings")}
-            stored = {k: v for k, v in rows.items() if k != "devices" and not k.endswith("@sim")}
-            if self._db_key("devices") in rows:
-                stored["devices"] = rows[self._db_key("devices")]
+            stored = {k: v for k, v in rows.items() if k not in SIM_APART and not k.endswith("@sim")}
+            for key in SIM_APART:
+                if self._db_key(key) in rows:
+                    stored[key] = rows[self._db_key(key)]
             merged = {}
             for key, default in self._defaults.items():
-                merged[key] = _merge(default, stored[key]) if key in stored else copy.deepcopy(default)
+                value = stored.get(key)
+                if isinstance(value, dict) and isinstance(default, dict):
+                    # keys an update removed from the defaults are dropped, so they cannot
+                    # block later saves ("unbekannte Einstellung")
+                    value = {k: v for k, v in value.items() if k in default}
+                merged[key] = _merge(default, value) if key in stored else copy.deepcopy(default)
             self._cache = merged
         return copy.deepcopy(self._cache)
 

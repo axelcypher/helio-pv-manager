@@ -423,7 +423,9 @@ class ChargeController:
                 try:
                     await self.wallbox.set_current_limit(conf["fallback_a"])
                     self.state.written_a = conf["fallback_a"]
-                    original = self._original_timeout()
+                    # the charger's own timeout only when the test proved a timeout harmless;
+                    # otherwise 65535 s stays (a short timeout could pause the car)
+                    original = self._original_timeout() if self.timeout_safe(conf) is True else None
                     if original is not None:
                         await self.wallbox.set_comm_timeout(original)
                         self.state.timeout_set = False

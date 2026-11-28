@@ -273,6 +273,9 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         max_a = float(settings.get("charging")["max_a"])
         if req.kind == "current" and (req.amps is None or not 0 <= req.amps <= max_a):
             raise HTTPException(400, f"Strom 0 bis {max_a:g} A angeben (höchstens der eingestellte Maximalstrom)")
+        conf = settings.get("charging")
+        if req.kind == "current" and req.amps < float(conf["min_a"]) and not engine.controller.verified(conf):
+            raise HTTPException(409, "Unter dem Mindeststrom (Pause) erst nach bestandenem Rückfalltest")
         try:
             return engine.controller.start_test(req.kind, req.amps, req.duration)
         except RuntimeError as exc:
