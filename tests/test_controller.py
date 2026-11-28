@@ -275,3 +275,53 @@ def test_hold_from_other_device_is_not_released_on_this_one():
         assert ctl.storage.conn.writes == [] and not ctl.state.storage_hold
 
     asyncio.run(main())
+
+
+class ConfWallbox(FakeWallbox):
+    def __init__(self, host):
+        super().__init__()
+        self.conf = {"host": host, "port": 8080, "unit": 1, "transport": "rtu_over_tcp", "register_map": "abb_v1.7"}
+
+
+def test_test_result_counts_only_for_the_tested_charger():
+    """A fallback test passed on the simulator must not allow pausing the real charger."""
+    async def main():
+        sim_id = "sonnenwerk-sim:1505/1/rtu_over_tcp/abb_v1.7"
+        conf = {**CONF, "fallback_device": sim_id}
+        ctl = ChargeController(lambda: conf)
+        ctl.wallbox = ConfWallbox("192.0.2.90")
+        assert not ctl.verified(conf) and ctl.timeout_safe(conf) is None
+        await ctl.tick(snap(0, 500, wallbox={"plugged": True, "current_limit_a": 6}), now=1)
+        assert ctl.wallbox.timeout == 65535 and ctl.wallbox.writes[-1] == 6  # no pause
+        conf["fallback_device"] = "192.0.2.90:8080/1/rtu_over_tcp/abb_v1.7"
+        assert ctl.verified(conf)
+
+    asyncio.run(main())
+
+
+def test_restore_writes_back_the_original_timeout():
+    from sonnenwerk.db import Database
+
+    async def main():
+        conf = {**CONF, "timeout_safe": None}
+        ctl = ChargeController(lambda: conf, db=Database(":memory:"))
+        ctl.wallbox = ConfWallbox("192.0.2.90")
+        await ctl.tick(snap(0, 500, wallbox={"plugged": False, "current_limit_a": 16, "comm_timeout_s": 60}), now=1)
+        assert ctl.wallbox.timeout == 65535
+        await ctl.restore()
+        assert ctl.wallbox.timeout == 60 and ctl.wallbox.writes[-1] == 16
+
+    asyncio.run(main())
+
+
+def test_no_battery_hold_on_a_hybrid():
+    """The external setpoint of a Sunny Tripower SE limits its whole AC output (PV too)."""
+    async def main():
+        conf = {**CONF, "storage_control": True, "mode": "now"}
+        ctl = ChargeController(lambda: conf)
+        ctl.wallbox, ctl.storage = FakeWallbox(), FakeStorage()
+        ctl.storage.kind = "sma_hybrid"
+        await ctl.tick(_storage_snap(), now=1)
+        assert ctl.storage.conn.writes == [] and not ctl.state.storage_hold
+
+    asyncio.run(main())

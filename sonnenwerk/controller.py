@@ -54,11 +54,29 @@ HOLD_REFRESH_S = 60  # SMA drops an external setpoint that is not renewed
 HOLD_RETRY_S = 15  # faster while the battery discharges despite the hold
 
 
-def effective_timeout(conf: dict[str, Any]) -> int:
-    """The configured timeout only when both fallback paths were tested on the charger."""
-    if conf.get("timeout_safe") is True:
+def device_identity(conf: dict[str, Any] | None) -> str | None:
+    """Fingerprint of a charger connection; a test result is only valid for the same one."""
+    if not conf:
+        return None
+    return f"{conf.get('host')}:{conf.get('port')}/{conf.get('unit', 1)}/{conf.get('transport') or 'tcp'}/{conf.get('register_map') or 'abb_v1.7'}"
+
+
+def _same_device(conf: dict[str, Any], identity: str | None) -> bool:
+    # identity None: a charger without connection data (tests); the flags alone count
+    return identity is None or conf.get("fallback_device") == identity
+
+
+def effective_timeout(conf: dict[str, Any], identity: str | None = None) -> int:
+    """The configured timeout only when the test proved it safe on this very charger."""
+    if conf.get("timeout_safe") is True and _same_device(conf, identity):
         return int(conf["comm_timeout_s"])
     return SAFE_TIMEOUT_S
+
+
+def fallback_verified(conf: dict[str, Any], identity: str | None = None) -> bool:
+    """Pausing is allowed only after the fallback test passed on this very charger (not on
+    the simulator or another address)."""
+    return bool(conf.get("fallback_verified")) and _same_device(conf, identity)
 
 
 @dataclass
@@ -207,8 +225,37 @@ class ChargeController:
                 (self.hold_device or "",),
             )
 
+    def wallbox_identity(self) -> str | None:
+        return device_identity(getattr(self.wallbox, "conf", None)) if self.wallbox is not None else None
+
+    def verified(self, conf: dict[str, Any]) -> bool:
+        return fallback_verified(conf, self.wallbox_identity())
+
+    def timeout_safe(self, conf: dict[str, Any]) -> bool | None:
+        if not _same_device(conf, self.wallbox_identity()):
+            return None
+        return conf.get("timeout_safe")
+
+    # the charger's own timeout before the app wrote one, written back on every restore so a
+    # stopped app leaves the charger as it was (and not with 65535 s)
+    def _original_timeout(self) -> int | None:
+        ident = self.wallbox_identity()
+        if self.db is None or ident is None:
+            return None
+        row = self.db.one("SELECT value FROM meta WHERE key=?", (f"wallbox_original_timeout:{ident}",))
+        return int(row["value"]) if row else None
+
+    def _remember_original_timeout(self, value: int) -> None:
+        ident = self.wallbox_identity()
+        if self.db is None or ident is None or not 10 <= value <= 65535 or self._original_timeout() is not None:
+            return
+        self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", (f"wallbox_original_timeout:{ident}", str(value)))
+
     def wallbox_writable(self) -> bool:
         return self.enabled and self.wallbox is not None and self.wallbox.writes_allowed
+
+    def storage_is_hybrid(self) -> bool:
+        return getattr(self.storage, "kind", "") == "sma_hybrid"
 
     def storage_writable(self) -> bool:
         return self.enabled and self.storage is not None and self.storage.writes_allowed
@@ -255,8 +302,10 @@ class ChargeController:
             st.phase, st.reason = "fallback", "Wallbox nicht erreichbar"
             st.timeout_set = False
             return
-        timeout = effective_timeout(conf)
+        timeout = effective_timeout(conf, self.wallbox_identity())
         readback = wb_values.get("comm_timeout_s")
+        if not st.timeout_set and readback is not None:
+            self._remember_original_timeout(int(readback))
         differs = readback is not None and int(readback) != timeout
         self.timeout_mismatch = self.timeout_mismatch + 1 if differs else 0
         if not st.timeout_set or (differs and self.timeout_mismatch <= 3):
@@ -271,12 +320,12 @@ class ChargeController:
             st.surplus_since = st.deficit_since = None
         else:
             target, phase, reason = target_current(snap, conf, st, now)
-            if target < float(conf["min_a"]) and not conf.get("fallback_verified"):
+            if target < float(conf["min_a"]) and not self.verified(conf):
                 # without a proven fallback a pause could outlive a crash of the app
                 target, phase = float(conf["min_a"]), "charging"
                 st.pause_blocked = True
         await self._check_readback(wb_values)
-        if st.pause_blocked or (phase == "charging" and st.deficit_since is not None and not conf.get("fallback_verified")):
+        if st.pause_blocked or (phase == "charging" and st.deficit_since is not None and not self.verified(conf)):
             reason = "Sicherheitsmodus: zu wenig Sonne, lädt trotzdem langsam weiter (pausiert erst nach bestandenem Rückfalltest)"
             st.pause_blocked = True
         if target != st.written_a or now - st.last_write >= conf["heartbeat_s"]:
@@ -315,7 +364,9 @@ class ChargeController:
             self._persist_hold(False)
         if self.storage is None:
             return
-        active = bool(conf.get("storage_control")) and self.storage_writable() and self.wallbox is not None
+        # on a hybrid (Sunny Tripower SE) the external setpoint limits the whole AC output, PV
+        # included: 0 W would cut its PV off, so the hold is only used on a pure storage inverter
+        active = bool(conf.get("storage_control")) and self.storage_writable() and self.wallbox is not None and not self.storage_is_hybrid()
         wb = snap.get("wallbox")
         hold = False
         if active and wb and snap.get("storage") is not None:
@@ -372,6 +423,10 @@ class ChargeController:
                 try:
                     await self.wallbox.set_current_limit(conf["fallback_a"])
                     self.state.written_a = conf["fallback_a"]
+                    original = self._original_timeout()
+                    if original is not None:
+                        await self.wallbox.set_comm_timeout(original)
+                        self.state.timeout_set = False
                     break
                 except Exception as exc:
                     self.wallbox.close()
@@ -444,9 +499,14 @@ class ChargeController:
                 # path 1: the app disappears while the car charges. Does the timeout pause it?
                 after_current = await self._silent_probe(wb, probe, timeout, note)
                 timeout_safe = after_current >= 6.0
-                # path 2: the app disappears while the car is paused. Does it charge again?
-                after_pause = await self._silent_probe(wb, 0.0, timeout, note)
-                passed = after_pause >= 6.0
+                if timeout_safe:
+                    # path 2: the app disappears while the car is paused. Does it charge again?
+                    after_pause = await self._silent_probe(wb, 0.0, timeout, note)
+                else:
+                    # failed already: no second pause with a short timeout
+                    after_pause = 0.0
+                    note("Zweiter Schritt entfällt: schon der Timeout aus dem Laden pausiert")
+                passed = timeout_safe and after_pause >= 6.0
                 test["passed"] = passed
                 test["timeout_safe"] = timeout_safe
                 lines = [
@@ -455,7 +515,7 @@ class ChargeController:
                 ]
                 test["result"] = ("Bestanden. " if passed and timeout_safe else "Nicht bestanden. ") + " · ".join(lines)
                 if self.on_fallback_result:
-                    self.on_fallback_result({"fallback_verified": passed and timeout_safe, "timeout_safe": timeout_safe})
+                    self.on_fallback_result({"fallback_verified": passed and timeout_safe, "timeout_safe": timeout_safe, "fallback_device": self.wallbox_identity() or ""})
             else:
                 raise ValueError(kind)
         except Exception as exc:
@@ -471,7 +531,7 @@ class ChargeController:
                 restore_a = previous_target
             else:
                 restore_a = float(conf["fallback_a"])
-            restore_timeout = before["comm_timeout_s"] if before and before.get("comm_timeout_s") else effective_timeout(conf)
+            restore_timeout = before["comm_timeout_s"] if before and before.get("comm_timeout_s") else effective_timeout(conf, self.wallbox_identity())
             try:
                 await wb.set_current_limit(restore_a)
                 await wb.set_comm_timeout(restore_timeout)

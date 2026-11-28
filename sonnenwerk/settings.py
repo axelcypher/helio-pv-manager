@@ -90,6 +90,9 @@ def defaults(config: Config) -> dict[str, Any]:
             # set by the same test: the charger keeps charging after the timeout (None =
             # not tested). Until True the app writes the longest timeout (65535 s).
             "timeout_safe": None,
+            # the charger both results belong to (host:port/unit/transport/map); on another
+            # charger, the simulator included, they do not count
+            "fallback_device": "",
         },
         "notifications": {
             "email": {"enabled": False, "to": []},

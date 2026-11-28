@@ -35,6 +35,7 @@ class Bucket:
     last_power: dict[str, float] = field(default_factory=dict)
     integrated: dict[str, float] = field(default_factory=dict)
     inv_integrated: dict[str, float] = field(default_factory=dict)
+    load_from_ac: bool = False
     power_sum: dict[str, float] = field(default_factory=dict)
     soc_last: float | None = None
     samples: int = 0
@@ -78,6 +79,8 @@ class Accumulator:
             "bat_discharge_w": snap["bat_discharge_w"],
             "ev_w": snap["ev_w"],
         }
+        if snap.get("load_from_ac"):
+            b.load_from_ac = True
         inv = {k: v.get("power_w", 0.0) for k, v in snap.get("inverters", {}).items()}
         if b.last_ts is not None:
             dt = min(ts - b.last_ts, 30.0)
@@ -128,11 +131,15 @@ class Accumulator:
             inv_energy[dev] = delta if delta is not None else integrated
         if inv_energy:
             energies["pv_wh"] = sum(inv_energy.values())
-        energies["load_wh"] = max(
-            0.0,
-            energies["pv_wh"] + energies["import_wh"] + energies["bat_discharge_wh"]
-            - energies["export_wh"] - energies["bat_charge_wh"],
-        )
+        if b.load_from_ac:
+            # with a hybrid the AC side is the exact balance (no conversion losses inside)
+            energies["load_wh"] = b.integrated.get("load_w", 0.0)
+        else:
+            energies["load_wh"] = max(
+                0.0,
+                energies["pv_wh"] + energies["import_wh"] + energies["bat_discharge_wh"]
+                - energies["export_wh"] - energies["bat_charge_wh"],
+            )
         energies["ev_wh"] = min(energies["ev_wh"], energies["load_wh"])
         energies["ev_pv_wh"], energies["ev_bat_wh"] = split_ev(
             energies["pv_wh"], energies["load_wh"], energies["ev_wh"], energies["bat_discharge_wh"]

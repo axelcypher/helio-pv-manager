@@ -37,8 +37,13 @@ Leistungsvorgabe des Storage (40151/40149), wenn sie nicht ins Auto entladen sol
   selbst wieder? → `fallback_verified`). Bis `timeout_safe` gilt, schreibt die App den längsten
   Timeout (65535 s); bis beides bestanden ist, pausiert sie nie. Ein Wechsel der
   Wallbox-Verbindung setzt beides zurück. Danach wird der vorherige Zustand wiederhergestellt.
-- Die Batteriesperre (externe Leistungsvorgabe 40151/40149) wird jede Minute erneuert, bei
-  weiterer Entladung schneller; wirkt sie nicht, meldet die App das statt „gesperrt“.
+- Testergebnisse gelten nur für die getestete Wallbox (Adresse, Port, Unit, Transport,
+  Registerkarte); ein Test am Simulator erlaubt an der echten Wallbox nichts. Beim Beenden schreibt
+  die App den ursprünglichen Timeout der Wallbox zurück.
+- Die Batteriesperre (externe Leistungsvorgabe 40151/40149) gibt es nur an einem reinen
+  Batteriewechselrichter (Sunny Boy Storage). Am Hybrid (Sunny Tripower SE) begrenzt die Vorgabe
+  den ganzen AC-Ausgang samt PV, deshalb sperrt die App dort nicht. Die Sperre wird jede Minute
+  erneuert, bei weiterer Entladung schneller; wirkt sie nicht, meldet die App das.
 - `SONNENWERK_CONTROL=false` schaltet alle Schreibzugriffe ab (nur Anzeige).
 
 ## Simulator

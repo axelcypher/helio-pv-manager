@@ -42,7 +42,7 @@ def _ac_power(inv: dict[str, Any]) -> float:
     if not inv.get("hybrid"):
         return float(inv.get("power_w") or 0)
     ac = v.get("ac_power_w")
-    if ac:
+    if ac is not None:
         return float(ac)
     return float(v.get("power_w") or 0) + float(v.get("discharge_w") or 0) - float(v.get("charge_w") or 0)
 
@@ -87,8 +87,11 @@ class Engine:
             self._rebuild = True
 
     def _fallback_result(self, result: dict[str, Any]) -> None:
-        """Result of the fallback test: fallback_verified and timeout_safe, both bool."""
-        self.settings.set("charging", {k: bool(result.get(k)) for k in ("fallback_verified", "timeout_safe")})
+        """Result of the fallback test: fallback_verified and timeout_safe (bool), valid for the
+        charger in fallback_device only."""
+        values: dict[str, Any] = {k: bool(result.get(k)) for k in ("fallback_verified", "timeout_safe")}
+        values["fallback_device"] = str(result.get("fallback_device") or "")
+        self.settings.set("charging", values)
 
     @staticmethod
     def _control_identity(devices: list[dict[str, Any]]) -> dict[str, Any]:
@@ -241,6 +244,10 @@ class Engine:
                 wallbox = v
             elif isinstance(d, SmaEnergyMeter):
                 meter = v
+        if self.controller.test_running() or now < self.controller.silence_wallbox_until:
+            # the charger is not read during a test: its last values would freeze ev_w, the
+            # session and the battery decision for minutes
+            wallbox = None
         # grid values: relayed by an inverter, else energy meter (Speedwire), else storage
         grid = next((g for g in (inverter_grid, meter, storage) if g is not None and "grid_import_w" in g), None)
         if grid is not None:
@@ -258,7 +265,9 @@ class Engine:
             # (no conversion losses between PV, battery and AC in the balance)
             ac = sum(_ac_power(i) for i in inverters.values())
             load = max(0.0, ac + imp - exp)
+            load_ac = True
         else:
+            load_ac = False
             load = max(0.0, pv + imp + discharge - exp - charge)
         return {
             "ts": now,
@@ -278,6 +287,7 @@ class Engine:
             "battery_w": discharge - charge,
             "ev_w": ev,
             "load_w": round(load, 1),
+            "load_from_ac": load_ac,
             "house_w": round(max(0.0, load - ev), 1),
             "soc": (storage or {}).get("soc"),
             "inverters": inverters,

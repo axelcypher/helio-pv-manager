@@ -107,6 +107,8 @@ def test_fallback_test_against_simulator_all_profiles():
             c.asyncio.sleep = real_sleep
             ctl.wallbox.close()
             server.close()
+        for r in results:
+            assert r.pop("fallback_device") == f"127.0.0.1:{port}/1/rtu_over_tcp/abb_v1.7"
         return results, ctl.state.history[0]
 
     res, test = asyncio.run(run("fallback"))

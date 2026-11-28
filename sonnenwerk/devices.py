@@ -236,7 +236,7 @@ class SmaHybrid(SmaStorage):
         values.update(
             {
                 "power_w": max(0, dc_a or 0) + max(0, dc_b or 0),
-                "ac_power_w": ac or 0,  # NaN reads as None at night
+                "ac_power_w": ac,  # None = NaN (night, or while charging from the grid)
                 "total_wh": await g(30529, "U32"),
                 "day_wh": await g(30535, "U32"),
                 "dc_power_a_w": max(0, dc_a or 0),

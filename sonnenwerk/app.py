@@ -230,8 +230,15 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     # --- charging -----------------------------------------------------------------------
     @app.get("/api/charging")
     def charging():
+        conf = settings.get("charging")
+        ctl = engine.controller
+        # results of a test on another charger (or the simulator) do not count here
+        conf["fallback_verified"] = ctl.verified(conf)
+        conf["timeout_safe"] = ctl.timeout_safe(conf)
+        conf.pop("fallback_device", None)
         return {
-            "settings": settings.get("charging"),
+            "settings": conf,
+            "storage_control_supported": ctl.storage is None or not ctl.storage_is_hybrid(),
             "modes": MODES,
             "state": engine.controller.state.as_dict(),
             "tests": engine.controller.state.history,
@@ -241,7 +248,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
 
     @app.put("/api/charging")
     def charging_update(body: dict[str, Any] = Body(...)):
-        if "fallback_verified" in body or "timeout_safe" in body:
+        if {"fallback_verified", "timeout_safe", "fallback_device"} & set(body):
             raise HTTPException(400, "Wird nur vom Rückfalltest gesetzt")
         current = settings.get("charging")
         merged = {**current, **body}
@@ -249,7 +256,9 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             check_charging(merged, settings_defaults(config)["charging"])
         except Invalid as exc:
             raise HTTPException(400, str(exc))
-        if body.get("mode") == "off" and not merged["fallback_verified"]:
+        if float(merged["comm_timeout_s"]) < 3 * config.poll_interval:
+            raise HTTPException(400, f"Timeout mindestens {3 * config.poll_interval:g} s (dreifaches Abfrageintervall)")
+        if body.get("mode") == "off" and not engine.controller.verified(merged):
             raise HTTPException(409, "„Aus“ geht erst, wenn der Rückfalltest bestanden ist (sonst bliebe das Auto ohne App pausiert)")
         settings.set("charging", merged)
         engine.controller.state.written_a = None

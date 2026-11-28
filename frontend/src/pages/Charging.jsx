@@ -85,8 +85,14 @@ export function Charging({ live }) {
             onInput={(e) => setDraft({ ...s, battery_priority_soc: Number(e.currentTarget.value) })}
             onChange={(e) => save({ battery_priority_soc: Number(e.currentTarget.value) })} />
         </Field>
-        <Toggle checked={s.storage_control} onChange={(v) => save({ storage_control: v })} label="Batterie aktiv sperren, wenn sie nicht ins Auto entladen darf" />
-        <div class="muted small">Am echten Gerät erst nach einem kurzen Test einschalten.</div>
+        {data?.storage_control_supported === false ? (
+          <div class="muted small">Die Batterie hängt am Hybrid-Wechselrichter (Sunny Tripower SE). Dort würde eine Sperre auch dessen Solarstrom abschalten, deshalb sperrt Sonnenwerk sie nicht aktiv. Ob die Batterie ins Auto entlädt, regelt dann der Wechselrichter selbst; die Einstellungen oben gelten für den Überschuss.</div>
+        ) : (
+          <>
+            <Toggle checked={s.storage_control} onChange={(v) => save({ storage_control: v })} label="Batterie aktiv sperren, wenn sie nicht ins Auto entladen darf" />
+            <div class="muted small">Am echten Gerät erst nach einem kurzen Test einschalten.</div>
+          </>
+        )}
       </Card>
 
       <Card title="Ladestrom">
