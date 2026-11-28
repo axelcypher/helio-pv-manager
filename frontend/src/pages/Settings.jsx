@@ -25,7 +25,6 @@ export function SettingsPage({ live, params }) {
   return (
     <div class="stack">
       <div class="toolbar scroll-x"><Segmented value={section} onChange={setSection} options={SECTIONS} /></div>
-      <a class="btn ghost small mobile-only" href="#/ereignisse">Ereignisse ansehen</a>
       {msg && <Notice kind={msg.kind === 'ok' ? 'ok' : 'error'}>{msg.text}</Notice>}
       {section === 'geraete' && <Devices devices={s.devices} meta={data.meta} live={live} save={save} />}
       {section === 'daecher' && <Roofs roofs={s.roofs || []} save={save} />}

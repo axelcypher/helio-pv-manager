@@ -30,6 +30,7 @@ function themeVars() {
     load: s.getPropertyValue('--load').trim() || COLORS.load,
     soc: s.getPropertyValue('--soc-line').trim() || COLORS.soc,
     brand: s.getPropertyValue('--brand').trim() || '#4a95e0',
+    pv: s.getPropertyValue('--c-pv').trim() || COLORS.pv,
     surface3: s.getPropertyValue('--surface-3').trim() || '#262c37',
   }
 }

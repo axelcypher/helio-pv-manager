@@ -90,7 +90,7 @@ function App() {
         </nav>
         <main>
           {live?.simulation && (
-            <div class="banner">Die Werte stammen aus dem Simulator. Echte Geräte werden in den Einstellungen eingetragen.</div>
+            <div class="banner"><span>Die Werte stammen aus dem Simulator. Echte Geräte werden in den Einstellungen eingetragen.</span></div>
           )}
           <div class="content" key={themeVersion}>
             <div class="page-head">

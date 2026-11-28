@@ -64,7 +64,7 @@ export function Charging({ live }) {
         <div class="modes">
           {Object.entries(MODE_INFO).map(([key, m]) => (
             <button type="button" class={`mode ${s.mode === key ? 'active' : ''} mode-${key}`} disabled={key === 'off' && !s.fallback_verified && s.mode !== 'off'}
-              title={key === 'off' && !s.fallback_verified ? 'Erst nach bestandenem Rückfalltest' : undefined} onClick={() => save({ mode: key })}>
+              title={key === 'off' && !s.fallback_verified ? 'Erst nach bestandenem Rückfalltest' : undefined} aria-pressed={s.mode === key} onClick={() => save({ mode: key })}>
               <span class="mode-title">{m.title}</span>
               <span class="mode-text">{m.text}</span>
             </button>

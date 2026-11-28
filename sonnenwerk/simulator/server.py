@@ -280,7 +280,7 @@ async def run(host: str, base_port: int) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sonnenwerk Geräte-Simulator (Modbus TCP, Wallbox RTU over TCP)")
+    parser = argparse.ArgumentParser(description="Helio Geräte-Simulator (Modbus TCP, Wallbox RTU over TCP)")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--base-port", type=int, default=1502)
     args = parser.parse_args()

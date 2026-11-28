@@ -123,7 +123,7 @@ export function Overview({ live, site }) {
 function Metric({ label, value, sub, color }) {
   return (
     <div class="metric">
-      <dt>{color && <i class="swatch" style={{ background: color }} />}{label}{sub && <span class="metric-sub">{sub}</span>}</dt>
+      <dt>{label}{sub && <span class="metric-sub">{sub}</span>}</dt>
       <dd><Num text={value} /></dd>
     </div>
   )
@@ -182,8 +182,8 @@ function Mini({ label, total, data, kind = 'bar' }) {
       xAxis: { type: 'category', show: false, data: data.map((_, i) => i), boundaryGap: kind === 'bar' },
       yAxis: { type: 'value', show: false, max },
       series: [kind === 'area'
-        ? { type: 'line', data, showSymbol: false, smooth: 0.3, lineStyle: { width: 1.5, color: t.brand }, areaStyle: { color: t.brand, opacity: 0.25 } }
-        : { type: 'bar', data: data.map((v, i) => ({ value: v, itemStyle: { color: i === today ? t.brand : t.surface3, borderRadius: [2, 2, 0, 0] } })), barCategoryGap: '25%' }],
+        ? { type: 'line', data, showSymbol: false, smooth: 0.3, lineStyle: { width: 1.5, color: t.pv }, areaStyle: { color: t.pv, opacity: 0.25 } }
+        : { type: 'bar', data: data.map((v, i) => ({ value: v, itemStyle: { color: i === today ? t.pv : t.surface3, borderRadius: [2, 2, 0, 0] } })), barCategoryGap: '25%' }],
     }
   }, [JSON.stringify(data), kind])
   return (

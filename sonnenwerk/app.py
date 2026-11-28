@@ -226,7 +226,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         w.writerow(head)
         for r in rows:
             w.writerow(["" if v is None else (str(v).replace(".", ",") if isinstance(v, float) else v) for v in r])
-        name = f"sonnenwerk-{period}-{data.get('key', 'gesamt')}.csv"
+        name = f"helio-{period}-{data.get('key', 'gesamt')}.csv"
         return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @app.get("/api/history/bounds")
