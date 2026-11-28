@@ -1,0 +1,122 @@
+import { baseOption, axisStyle, COLORS } from './Chart'
+import { num } from '../format'
+
+const kw = (v) => (v == null ? null : Math.round(v) / 1000)
+
+/** Day chart in the style of the Sunny Portal: PV area, consumption line, battery and grid, SoC. */
+export function dayOption(day, { compact = false } = {}) {
+  const o = baseOption()
+  const t = o._theme
+  const pts = day?.points || []
+  const x = (p) => p.ts * 1000
+  const series = [
+    { name: 'Erzeugung', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.35 }, lineStyle: { width: 1.5 }, color: COLORS.pv, data: pts.map((p) => [x(p), kw(p.pv_w)]) },
+    { name: 'Verbrauch', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 2 }, color: t.load, data: pts.map((p) => [x(p), kw(p.load_w)]) },
+    { name: 'Netzbezug', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.18 }, lineStyle: { width: 1 }, color: COLORS.import, data: pts.map((p) => [x(p), kw(p.import_w)]) },
+    { name: 'Einspeisung', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1, type: 'dashed' }, color: COLORS.export, data: pts.map((p) => [x(p), kw(-p.export_w)]) },
+    { name: 'Batterie', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.18 }, lineStyle: { width: 1 }, color: COLORS.charge, data: pts.map((p) => [x(p), kw((p.bat_discharge_w || 0) - (p.bat_charge_w || 0))]) },
+    { name: 'Auto', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.ev, data: pts.map((p) => [x(p), kw(p.ev_w)]) },
+    { name: 'Ladezustand', type: 'line', yAxisIndex: 1, smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5, type: 'dotted' }, color: COLORS.soc, data: pts.map((p) => [x(p), p.soc]) },
+  ]
+  const start = day?.key ? new Date(day.key + 'T00:00:00').getTime() : undefined
+  return {
+    ...o,
+    legend: { ...o.legend, show: !compact || window.innerWidth > 520 },
+    tooltip: {
+      ...o.tooltip,
+      valueFormatter: undefined,
+      formatter: (items) => {
+        if (!items.length) return ''
+        const ts = new Date(items[0].value[0])
+        const head = ts.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+        return `<b>${head} Uhr</b><br/>` + items.map((i) => {
+          const v = i.value[1]
+          const txt = i.seriesName === 'Ladezustand' ? `${num(v)} %` : `${num(Math.abs(v), 2)} kW`
+          return `${i.marker} ${i.seriesName}: ${txt}`
+        }).join('<br/>')
+      },
+    },
+    xAxis: { type: 'time', min: start, max: start ? start + 86400000 : undefined, ...axisStyle(t), splitLine: { show: false },
+      axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
+    yAxis: [
+      { type: 'value', name: 'kW', nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+      { type: 'value', name: '%', min: 0, max: 100, nameTextStyle: { color: t.text }, ...axisStyle(t), splitLine: { show: false } },
+    ],
+    series,
+  }
+}
+
+/** Bars per day/month/year: generation vs. consumption with their sources. */
+export function periodOption(data) {
+  const o = baseOption()
+  const t = o._theme
+  const b = data?.buckets || []
+  const labels = b.map((r) => r.label)
+  const k = (v) => (v == null ? 0 : Math.round(v / 100) / 10)
+  const series = [
+    { name: 'Eigenverbrauch PV', type: 'bar', stack: 'pv', color: COLORS.pv, data: b.map((r) => k((r.pv_wh || 0) - (r.export_wh || 0))) },
+    { name: 'Einspeisung', type: 'bar', stack: 'pv', color: COLORS.export, data: b.map((r) => k(r.export_wh)) },
+    { name: 'Verbrauch aus PV/Batterie', type: 'bar', stack: 'load', color: '#e9c46a', data: b.map((r) => k((r.load_wh || 0) - (r.import_wh || 0))) },
+    { name: 'Netzbezug', type: 'bar', stack: 'load', color: COLORS.import, data: b.map((r) => k(r.import_wh)) },
+    { name: 'davon Auto', type: 'line', color: COLORS.ev, symbolSize: 5, data: b.map((r) => k(r.ev_wh)) },
+  ]
+  return {
+    ...o,
+    tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 1)} kWh` },
+    xAxis: { type: 'category', data: labels, ...axisStyle(t), splitLine: { show: false } },
+    yAxis: { type: 'value', name: 'kWh', nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    series: series.map((s) => (s.type === 'bar' ? { ...s, barMaxWidth: 26, itemStyle: { borderRadius: s.stack === 'pv' && s.name === 'Einspeisung' || s.name === 'Netzbezug' ? [4, 4, 0, 0] : 0 } } : s)),
+  }
+}
+
+export function inverterDayOption(day, names) {
+  const o = baseOption()
+  const t = o._theme
+  const inv = day?.inverters || {}
+  const series = Object.entries(inv).map(([id, rows], i) => ({
+    name: names[id] || id, type: 'line', stack: 'inv', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.5 }, lineStyle: { width: 1 },
+    color: COLORS.inv[i % COLORS.inv.length], data: rows.map((r) => [r[0] * 1000, kw(r[1])]),
+  }))
+  const start = day?.key ? new Date(day.key + 'T00:00:00').getTime() : undefined
+  return {
+    ...o,
+    tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 2)} kW` },
+    xAxis: { type: 'time', min: start, max: start ? start + 86400000 : undefined, ...axisStyle(t), splitLine: { show: false },
+      axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
+    yAxis: { type: 'value', name: 'kW', nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    series,
+  }
+}
+
+export function inverterPeriodOption(data, names) {
+  const o = baseOption()
+  const t = o._theme
+  const keys = (data?.buckets || []).map((b) => b.key)
+  const labels = (data?.buckets || []).map((b) => b.label)
+  const series = Object.entries(data?.inverters || {}).map(([id, map], i) => ({
+    name: names[id] || id, type: 'bar', stack: 'inv', barMaxWidth: 26, color: COLORS.inv[i % COLORS.inv.length],
+    data: keys.map((k) => Math.round((map[k] || 0) / 100) / 10),
+  }))
+  return {
+    ...o,
+    tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 1)} kWh` },
+    xAxis: { type: 'category', data: labels, ...axisStyle(t), splitLine: { show: false } },
+    yAxis: { type: 'value', name: 'kWh', nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    series,
+  }
+}
+
+export function priceOption(prices, tariffCt) {
+  const o = baseOption()
+  const t = o._theme
+  return {
+    ...o,
+    legend: { show: false },
+    tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 2)} ct/kWh` },
+    xAxis: { type: 'time', ...axisStyle(t), splitLine: { show: false },
+      axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
+    yAxis: { type: 'value', name: 'ct/kWh', nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    series: [{ name: 'Börsenpreis', type: 'line', step: 'start', showSymbol: false, color: COLORS.price, areaStyle: { opacity: 0.15 },
+      data: (prices || []).map(([ts, eur]) => [ts * 1000, Math.round(eur) / 10]) }],
+  }
+}

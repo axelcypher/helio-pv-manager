@@ -1,0 +1,114 @@
+"""Modbus TCP access with value decoding (big-endian words, SMA/ABB NaN conventions)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Sequence
+
+from pymodbus.client import AsyncModbusTcpClient
+
+log = logging.getLogger(__name__)
+
+NAN_U16 = 0xFFFF
+NAN_S16 = 0x8000
+NAN_U32 = 0xFFFFFFFF
+NAN_S32 = 0x80000000
+NAN_U64 = 0xFFFFFFFFFFFFFFFF
+
+
+class ModbusError(Exception):
+    pass
+
+
+def words_to_int(words: Sequence[int]) -> int:
+    value = 0
+    for w in words:
+        value = (value << 16) | (w & 0xFFFF)
+    return value
+
+
+def decode(words: Sequence[int], kind: str) -> int | None:
+    """Decode U16/S16/U32/S32/U64; SMA marks missing values with all-ones (unsigned) or
+    the minimum (signed), which come back as None."""
+    raw = words_to_int(words)
+    if kind == "U16":
+        return None if raw == NAN_U16 else raw
+    if kind == "S16":
+        return None if raw == NAN_S16 else (raw - 0x10000 if raw & 0x8000 else raw)
+    if kind == "U32":
+        return None if raw in (NAN_U32, 0x7FFFFFFF) else raw
+    if kind == "S32":
+        return None if raw == NAN_S32 else (raw - 0x100000000 if raw & 0x80000000 else raw)
+    if kind == "U64":
+        return None if raw == NAN_U64 else raw
+    raise ValueError(kind)
+
+
+def encode_u32(value: int) -> list[int]:
+    value = int(value) & 0xFFFFFFFF
+    return [(value >> 16) & 0xFFFF, value & 0xFFFF]
+
+
+class ModbusDevice:
+    """One TCP connection to one device; reconnects on the next call after an error."""
+
+    def __init__(self, host: str, port: int, unit: int, timeout: float = 3.0):
+        self.host = host
+        self.port = port
+        self.unit = unit
+        self.timeout = timeout
+        self._client: AsyncModbusTcpClient | None = None
+        self._lock = asyncio.Lock()
+
+    async def _ensure(self) -> AsyncModbusTcpClient:
+        if self._client is None or not self._client.connected:
+            if self._client is not None:
+                self._client.close()
+            self._client = AsyncModbusTcpClient(
+                self.host, port=self.port, timeout=self.timeout, retries=1, reconnect_delay=0
+            )
+            ok = await self._client.connect()
+            if not ok:
+                self._client.close()
+                self._client = None
+                raise ModbusError(f"keine Verbindung zu {self.host}:{self.port}")
+        return self._client
+
+    async def read(self, address: int, count: int) -> list[int]:
+        async with self._lock:
+            try:
+                client = await self._ensure()
+                rr = await client.read_holding_registers(address, count=count, device_id=self.unit)
+            except ModbusError:
+                raise
+            except Exception as exc:  # pymodbus raises ConnectionException, ModbusIOException, ...
+                self.close()
+                raise ModbusError(f"{self.host}:{self.port} Register {address}: {exc}") from exc
+            if rr.isError():
+                raise ModbusError(f"{self.host}:{self.port} Register {address}: {rr}")
+            return list(rr.registers)
+
+    async def write(self, address: int, values: Sequence[int]) -> None:
+        async with self._lock:
+            try:
+                client = await self._ensure()
+                if len(values) == 1:
+                    rr = await client.write_register(address, values[0], device_id=self.unit)
+                else:
+                    rr = await client.write_registers(address, list(values), device_id=self.unit)
+            except ModbusError:
+                raise
+            except Exception as exc:
+                self.close()
+                raise ModbusError(f"{self.host}:{self.port} Schreiben {address}: {exc}") from exc
+            if rr.isError():
+                raise ModbusError(f"{self.host}:{self.port} Schreiben {address}: {rr}")
+
+    def close(self) -> None:
+        if self._client is not None:
+            try:
+                self._client.close()
+            except Exception:  # pragma: no cover
+                pass
+            self._client = None

@@ -1,0 +1,91 @@
+import { power, num } from '../format'
+
+// Animated energy flow: sun, house, battery, grid and car around a hub.
+const NODES = {
+  pv: { x: 70, y: 70, label: 'Photovoltaik', color: 'var(--c-pv)' },
+  grid: { x: 330, y: 70, label: 'Netz', color: 'var(--c-grid)' },
+  bat: { x: 70, y: 250, label: 'Batterie', color: 'var(--c-bat)' },
+  ev: { x: 330, y: 250, label: 'Auto', color: 'var(--c-ev)' },
+  home: { x: 200, y: 160, label: 'Haus', color: 'var(--c-home)' },
+}
+
+function Icon({ kind }) {
+  const p = { fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
+  switch (kind) {
+    case 'pv':
+      return (<g {...p}><circle cx="0" cy="0" r="7" /><path d="M0-14v3M0 11v3M-14 0h3M11 0h3M-10-10l2 2M8 8l2 2M-10 10l2-2M8-8l2-2" /></g>)
+    case 'grid':
+      return (<g {...p}><path d="M-6 13l4-26h4l4 26M-9-6h18M-11 3h22M-4-13l-5 7M4-13l5 7" /></g>)
+    case 'bat':
+      return (<g {...p}><rect x="-8" y="-11" width="16" height="23" rx="2.5" /><path d="M-3-14h6M-2 1l3-5v4h3l-3 5v-4h-3" /></g>)
+    case 'ev':
+      return (<g {...p}><path d="M-12 5v-5l3-7h18l3 7v5zM-12 5v4h4v-4M8 5v4h4v-4" /><circle cx="-6" cy="1" r="1.2" /><circle cx="6" cy="1" r="1.2" /></g>)
+    default:
+      return (<g {...p}><path d="M-12 1l12-11 12 11M-9-2v13h18V-2M-3 11v-7h6v7" /></g>)
+  }
+}
+
+function Flow({ from, to, watts, color, max }) {
+  const a = NODES[from], b = NODES[to]
+  const active = watts > 15
+  const speed = active ? Math.max(0.6, 3.2 - (watts / max) * 2.6) : 0
+  const width = active ? 2 + Math.min(5, (watts / max) * 5) : 1.5
+  const d = `M${a.x},${a.y} Q${(a.x + b.x) / 2 + (a.y - b.y) * 0.08},${(a.y + b.y) / 2} ${b.x},${b.y}`
+  return (
+    <g>
+      <path d={d} class="flow-track" />
+      {active && (
+        <path d={d} class="flow-dash" style={{ stroke: color, strokeWidth: width, animationDuration: `${speed}s` }} />
+      )}
+    </g>
+  )
+}
+
+export function EnergyFlow({ live }) {
+  const pv = live?.pv_w || 0
+  const house = live?.house_w || 0
+  const ev = live?.ev_w || 0
+  const charge = live?.bat_charge_w || 0
+  const discharge = live?.bat_discharge_w || 0
+  const imp = live?.import_w || 0
+  const exp = live?.export_w || 0
+  const max = Math.max(1000, pv, house + ev, imp, exp)
+  const soc = live?.soc
+  const values = {
+    pv: power(pv),
+    grid: imp > exp ? `${power(imp)} Bezug` : exp > 15 ? `${power(exp)} Einspeisung` : power(0),
+    bat: charge > 15 ? `${power(charge)} laden` : discharge > 15 ? `${power(discharge)} entladen` : 'Ruhe',
+    ev: ev > 15 ? power(ev) : live?.wallbox?.plugged ? 'verbunden' : live?.wallbox ? 'kein Auto' : 'nicht verbunden',
+    home: power(house),
+  }
+  const nodeValue = (key) => {
+    if (key === 'bat') return soc != null ? `${num(soc)} %` : '–'
+    if (key === 'grid') return power(Math.max(imp, exp))
+    if (key === 'ev') return ev > 15 ? power(ev) : live?.wallbox?.plugged ? 'bereit' : '–'
+    if (key === 'pv') return power(pv)
+    return power(house)
+  }
+  return (
+    <svg viewBox="0 0 400 320" class="energy-flow" role="img" aria-label="Energiefluss">
+      {/* pv -> home, pv -> grid (export), pv -> battery, battery -> home, grid -> home, home -> ev */}
+      <Flow from="pv" to="home" watts={pv} color="var(--c-pv)" max={max} />
+      <Flow from="home" to="grid" watts={exp} color="var(--c-export)" max={max} />
+      <Flow from="grid" to="home" watts={imp} color="var(--c-grid)" max={max} />
+      <Flow from="home" to="bat" watts={charge} color="var(--c-bat)" max={max} />
+      <Flow from="bat" to="home" watts={discharge} color="var(--c-bat)" max={max} />
+      <Flow from="home" to="ev" watts={ev} color="var(--c-ev)" max={max} />
+      {Object.entries(NODES).map(([key, n]) => (
+        <g key={key} transform={`translate(${n.x},${n.y})`} class={`node node-${key}`}>
+          <circle r={key === 'home' ? 40 : 34} class="node-ring" style={{ stroke: n.color }} />
+          {key === 'bat' && soc != null && (
+            <circle r="34" class="node-soc" style={{ stroke: n.color, strokeDasharray: `${(soc / 100) * 213.6} 213.6` }} transform="rotate(-90)" />
+          )}
+          <g style={{ color: n.color }} transform="translate(0,-9)"><Icon kind={key} /></g>
+          <text y="16" class="node-value">{nodeValue(key)}</text>
+          <text y={key === 'home' ? 58 : 52} class="node-label">{n.label}</text>
+          <text y={key === 'home' ? 72 : 66} class="node-sub">{key === 'bat' ? values.bat : key === 'grid' ? (imp > exp ? 'Bezug' : exp > 15 ? 'Einspeisung' : 'kein Austausch') : key === 'ev' ? (ev > 15 ? 'lädt' : values.ev) : key === 'home' ? 'ohne Auto' : ''}</text>
+        </g>
+      ))}
+    </svg>
+  )
+}

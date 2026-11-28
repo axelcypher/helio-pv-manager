@@ -1,0 +1,338 @@
+"""FastAPI application: JSON API, live stream (SSE) and the built web UI."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import secrets
+import time
+from contextlib import asynccontextmanager
+from datetime import date
+from typing import Any
+
+from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from starlette.middleware.sessions import SessionMiddleware
+
+from . import __version__
+from .auth import AuthMiddleware, build_router
+from .config import Config, load
+from .controller import MODES
+from .db import Database
+from .devices import DRIVERS
+from .engine import Engine
+from .importer import ImportError_, run_import
+from .notify import CHANNELS, RULE_LABELS
+from .settings import Settings
+from .stats import parse_day, today
+
+log = logging.getLogger(__name__)
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+MAX_UPLOAD = 20 * 1024 * 1024
+
+
+class ChargingUpdate(BaseModel):
+    model_config = {"extra": "allow"}
+
+
+class TestRequest(BaseModel):
+    kind: str = "current"
+    amps: float | None = None
+    duration: int = 60
+
+
+def create_app(config: Config | None = None, start_engine: bool = True) -> FastAPI:
+    config = config or load()
+    db = Database(config.db_path)
+    settings = Settings(db, config)
+    engine = Engine(config, db, settings)
+    sim_task: asyncio.Task | None = None
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        nonlocal sim_task
+        if config.simulation and config.sim_seed_days and not db.one("SELECT 1 AS x FROM samples LIMIT 1"):
+            from .simulator.seed import seed
+
+            await asyncio.to_thread(seed, db, config.sim_seed_days, engine.zone)
+        if os.environ.get("SONNENWERK_EMBEDDED_SIMULATOR", "").lower() in {"1", "true", "yes"}:
+            from .simulator.server import run as run_sim
+
+            sim_task = asyncio.create_task(run_sim("127.0.0.1", 1502))
+            await asyncio.sleep(0.3)
+        if start_engine:
+            await engine.start()
+        yield
+        if start_engine:
+            await engine.stop()
+        if sim_task:
+            sim_task.cancel()
+        db.close()
+
+    app = FastAPI(title="Sonnenwerk", version=__version__, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+    app.state.engine = engine
+    app.state.db = db
+    app.state.settings = settings
+    app.state.config = config
+
+    secret = config.secret_key
+    if not secret:
+        secret = secrets.token_urlsafe(32)
+        if config.oidc_enabled:
+            log.warning("SECRET_KEY fehlt: Anmeldungen gelten nur bis zum nächsten Neustart")
+    app.add_middleware(AuthMiddleware, config=config)
+    app.add_middleware(SessionMiddleware, secret_key=secret, session_cookie="sonnenwerk_session", https_only=False, same_site="lax", max_age=30 * 86400)
+    app.include_router(build_router(config))
+
+    # --- health & live ------------------------------------------------------------------
+    @app.get("/health")
+    def health():
+        live = engine.live or {}
+        age = time.time() - live["ts"] if live.get("ts") else None
+        return {
+            "status": "ok",
+            "version": __version__,
+            "schema_version": db.schema_version(),
+            "simulation": config.simulation,
+            "poll_age_s": round(age, 1) if age is not None else None,
+            "devices_online": sum(1 for d in live.get("devices", []) if d["online"]),
+            "devices": len(live.get("devices", [])),
+        }
+
+    @app.get("/api/live")
+    def live():
+        return engine.live or {}
+
+    @app.get("/api/live/history")
+    def live_history():
+        return list(engine.history)
+
+    @app.get("/api/live/stream")
+    async def live_stream(request: Request):
+        queue: asyncio.Queue = asyncio.Queue()
+        engine.subscribers.add(queue)
+
+        async def gen():
+            try:
+                if engine.live:
+                    yield f"data: {json.dumps(engine.live)}\n\n"
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        snap = await asyncio.wait_for(queue.get(), timeout=15)
+                        yield f"data: {json.dumps(snap)}\n\n"
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+            finally:
+                engine.subscribers.discard(queue)
+
+        return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    # --- history ------------------------------------------------------------------------
+    @app.get("/api/history/day")
+    def history_day(date_: str | None = Query(None, alias="date")):
+        try:
+            return engine.stats.day(parse_day(date_, engine.zone))
+        except ValueError:
+            raise HTTPException(400, "Ungültiges Datum")
+
+    @app.get("/api/history/month")
+    def history_month(month: str | None = None):
+        month = month or today(engine.zone)[:7]
+        try:
+            date.fromisoformat(month + "-01")
+        except ValueError:
+            raise HTTPException(400, "Ungültiger Monat")
+        return engine.stats.month(month)
+
+    @app.get("/api/history/year")
+    def history_year(year: int | None = None):
+        return engine.stats.year(year or int(today(engine.zone)[:4]))
+
+    @app.get("/api/history/total")
+    def history_total():
+        return engine.stats.total()
+
+    @app.get("/api/history/bounds")
+    def history_bounds():
+        return engine.stats.bounds()
+
+    # --- charging -----------------------------------------------------------------------
+    @app.get("/api/charging")
+    def charging():
+        return {
+            "settings": settings.get("charging"),
+            "modes": MODES,
+            "state": engine.controller.state.as_dict(),
+            "tests": engine.controller.state.history,
+            "control_enabled": engine.controller.enabled,
+            "session": _session_public(engine.session),
+        }
+
+    @app.put("/api/charging")
+    def charging_update(body: dict[str, Any] = Body(...)):
+        allowed = set(settings.get("charging").keys())
+        unknown = set(body) - allowed
+        if unknown:
+            raise HTTPException(400, f"Unbekannte Einstellungen: {', '.join(sorted(unknown))}")
+        if "mode" in body and body["mode"] not in MODES:
+            raise HTTPException(400, "Unbekannter Modus")
+        merged = {**settings.get("charging"), **body}
+        if not (6 <= float(merged["min_a"]) <= float(merged["max_a"]) <= 32):
+            raise HTTPException(400, "Ströme müssen 6 ≤ Min ≤ Max ≤ 32 A erfüllen")
+        if int(merged["phases"]) not in (1, 3):
+            raise HTTPException(400, "Phasen: 1 oder 3")
+        if not (10 <= int(merged["comm_timeout_s"]) <= 65535):
+            raise HTTPException(400, "Timeout: 10 bis 65535 s")
+        if not (0 <= float(merged["battery_min_soc"]) <= 100 and 0 <= float(merged["battery_priority_soc"]) <= 100):
+            raise HTTPException(400, "Ladezustände: 0 bis 100 %")
+        settings.set("charging", merged)
+        engine.controller.state.written_a = None
+        if "comm_timeout_s" in body:
+            engine.controller.state.timeout_set = False
+        return charging()
+
+    @app.post("/api/charging/test")
+    def charging_test(req: TestRequest):
+        if req.kind not in ("current", "fallback"):
+            raise HTTPException(400, "Test: current oder fallback")
+        if req.kind == "current" and (req.amps is None or not 0 <= req.amps <= 32):
+            raise HTTPException(400, "Strom 0 bis 32 A angeben")
+        try:
+            return engine.controller.start_test(req.kind, req.amps, req.duration)
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.get("/api/ev/sessions")
+    def ev_sessions(limit: int = 50):
+        rows = db.query("SELECT * FROM ev_sessions ORDER BY start_ts DESC LIMIT ?", (min(500, limit),))
+        if engine.session and rows and rows[0]["id"] == engine.session["id"]:
+            rows[0].update(_session_public(engine.session))
+        return rows
+
+    # --- events -------------------------------------------------------------------------
+    @app.get("/api/events")
+    def events(limit: int = 200, level: str | None = None):
+        if level:
+            return db.query("SELECT * FROM events WHERE level=? ORDER BY ts DESC LIMIT ?", (level, min(1000, limit)))
+        return db.query("SELECT * FROM events ORDER BY ts DESC LIMIT ?", (min(1000, limit),))
+
+    # --- settings -----------------------------------------------------------------------
+    @app.get("/api/settings")
+    def get_settings():
+        return {
+            "settings": settings.public(),
+            "meta": {
+                "simulation": config.simulation,
+                "device_kinds": {k: {"sma_inverter": "SMA Wechselrichter", "sma_storage": "SMA Batteriewechselrichter (inkl. Netzwerte)", "abb_terra_ac": "ABB Terra AC Wallbox"}[k] for k in DRIVERS},
+                "channels": {name: cls.label for name, cls in CHANNELS.items()},
+                "rules": RULE_LABELS,
+                "smtp_configured": bool(config.smtp_host),
+                "smtp_from": config.smtp_from,
+                "auth": "oidc" if config.oidc_enabled else "none",
+                "version": __version__,
+                "price_status": engine.price_status,
+            },
+        }
+
+    @app.put("/api/settings/{key}")
+    def put_settings(key: str, body: Any = Body(None)):
+        if key == "charging":
+            raise HTTPException(400, "Ladeeinstellungen über /api/charging")
+        if key == "devices":
+            if not isinstance(body, list):
+                raise HTTPException(400, "Liste von Geräten erwartet")
+            ids = set()
+            for dev in body:
+                if not dev.get("id") or dev["id"] in ids or dev.get("kind") not in DRIVERS:
+                    raise HTTPException(400, "Jedes Gerät braucht eine eindeutige ID und einen bekannten Typ")
+                ids.add(dev["id"])
+        if key == "tariff" and isinstance(body, dict):
+            body = {**body, "user_set": True}
+        try:
+            settings.set(key, body)
+        except KeyError:
+            raise HTTPException(404, "Unbekannte Einstellung")
+        return get_settings()
+
+    @app.post("/api/notify/test")
+    async def notify_test():
+        results = await engine.notifier.notify("test", "Testnachricht", "Wenn du das liest, funktionieren die Benachrichtigungen von Sonnenwerk.", force=True)
+        if not results:
+            raise HTTPException(400, "Kein Kanal eingerichtet")
+        return results
+
+    # --- import -------------------------------------------------------------------------
+    @app.post("/api/import/preview")
+    async def import_preview(file: UploadFile = File(...)):
+        content = await _read_upload(file)
+        try:
+            info = run_import(db, content, file.filename or "upload.csv", engine.zone, commit=False)
+        except ImportError_ as exc:
+            raise HTTPException(400, str(exc))
+        return info
+
+    @app.post("/api/import/commit")
+    async def import_commit(file: UploadFile = File(...)):
+        content = await _read_upload(file)
+        try:
+            info = run_import(db, content, file.filename or "upload.csv", engine.zone, commit=True)
+        except ImportError_ as exc:
+            raise HTTPException(400, str(exc))
+        if info.get("already_imported"):
+            raise HTTPException(409, "Diese Datei wurde bereits importiert")
+        await engine.event("info", "import", f"Import {file.filename}: {info.get('written', 0)} Zeilen ({info['kind']})", notify=False)
+        return info
+
+    @app.get("/api/imports")
+    def imports():
+        return db.query("SELECT * FROM imports ORDER BY ts DESC")
+
+    # --- system -------------------------------------------------------------------------
+    @app.get("/api/system")
+    def system():
+        return {"storage": engine.storage_report(), "version": __version__, "simulation": config.simulation, "price_status": engine.price_status}
+
+    @app.post("/api/system/purge-sim")
+    def purge_sim():
+        return engine.purge_source("sim")
+
+    @app.post("/api/system/retention")
+    def run_retention():
+        return engine.retention()
+
+    # --- web UI -------------------------------------------------------------------------
+    if os.path.isdir(os.path.join(STATIC_DIR, "assets")):
+        app.mount("/assets", StaticFiles(directory=os.path.join(STATIC_DIR, "assets")), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(404)
+        candidate = os.path.normpath(os.path.join(STATIC_DIR, path))
+        if path and candidate.startswith(STATIC_DIR) and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        index = os.path.join(STATIC_DIR, "index.html")
+        if os.path.isfile(index):
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+        return JSONResponse({"detail": "Web-Oberfläche nicht gebaut (frontend/: npm run build)"}, status_code=404)
+
+    return app
+
+
+def _session_public(s: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not s:
+        return None
+    return {k: (round(v, 2) if isinstance(v, float) else v) for k, v in s.items() if not k.startswith("_")}
+
+
+async def _read_upload(file: UploadFile) -> bytes:
+    content = await file.read(MAX_UPLOAD + 1)
+    if len(content) > MAX_UPLOAD:
+        raise HTTPException(413, "Datei zu groß (max. 20 MB)")
+    return content

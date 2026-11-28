@@ -1,0 +1,7 @@
+.venv
+.git
+data
+frontend/node_modules
+sonnenwerk/static
+**/__pycache__
+.pytest_cache

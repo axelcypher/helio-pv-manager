@@ -1,0 +1,125 @@
+"""Notifications. Channels register in CHANNELS; adding WhatsApp or anything else later is
+one more class with `send(subject, text)`."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import smtplib
+from email.message import EmailMessage
+from typing import Any
+
+import httpx
+
+from .config import Config
+
+log = logging.getLogger(__name__)
+
+
+class Channel:
+    name = ""
+    label = ""
+
+    def __init__(self, conf: dict[str, Any], config: Config):
+        self.conf = conf
+        self.config = config
+
+    def configured(self) -> bool:
+        return bool(self.conf.get("enabled"))
+
+    async def send(self, subject: str, text: str) -> None:
+        raise NotImplementedError
+
+
+class EmailChannel(Channel):
+    name = "email"
+    label = "E-Mail"
+
+    def configured(self) -> bool:
+        return bool(self.conf.get("enabled") and self.conf.get("to") and self.config.smtp_host)
+
+    async def send(self, subject: str, text: str) -> None:
+        msg = EmailMessage()
+        msg["Subject"] = f"Sonnenwerk: {subject}"
+        msg["From"] = self.config.smtp_from
+        msg["To"] = ", ".join(self.conf["to"])
+        body = text
+        if self.config.public_url:
+            body += f"\n\n{self.config.public_url}"
+        msg.set_content(body)
+
+        def _send() -> None:
+            with smtplib.SMTP(self.config.smtp_host, self.config.smtp_port, timeout=15) as smtp:
+                if self.config.smtp_starttls:
+                    smtp.starttls()
+                if self.config.smtp_username:
+                    smtp.login(self.config.smtp_username, self.config.smtp_password)
+                smtp.send_message(msg)
+
+        await asyncio.to_thread(_send)
+
+
+class DiscordChannel(Channel):
+    name = "discord"
+    label = "Discord"
+
+    def configured(self) -> bool:
+        return bool(self.conf.get("enabled") and self.conf.get("webhook"))
+
+    async def send(self, subject: str, text: str) -> None:
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.post(self.conf["webhook"], json={"content": f"**{subject}**\n{text}"})
+            r.raise_for_status()
+
+
+class TelegramChannel(Channel):
+    name = "telegram"
+    label = "Telegram"
+
+    def configured(self) -> bool:
+        return bool(self.conf.get("enabled") and self.conf.get("token") and self.conf.get("chat_id"))
+
+    async def send(self, subject: str, text: str) -> None:
+        url = f"https://api.telegram.org/bot{self.conf['token']}/sendMessage"
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.post(url, json={"chat_id": self.conf["chat_id"], "text": f"{subject}\n{text}"})
+            r.raise_for_status()
+
+
+CHANNELS: dict[str, type[Channel]] = {c.name: c for c in (EmailChannel, DiscordChannel, TelegramChannel)}
+
+RULE_LABELS = {
+    "charge_start": "Laden gestartet",
+    "charge_end": "Ladevorgang beendet",
+    "battery_full": "Batterie voll",
+    "device_offline": "Gerät nicht erreichbar / wieder da",
+    "device_error": "Gerätefehler oder Warnung",
+    "control_fallback": "Wallbox im Rückfallbetrieb",
+    "daily_summary": "Tageszusammenfassung (21:30)",
+}
+
+
+class Notifier:
+    def __init__(self, config: Config, get_conf):
+        self.config = config
+        self.get_conf = get_conf
+
+    def channels(self) -> list[Channel]:
+        conf = self.get_conf()
+        return [cls(conf.get(name, {}), self.config) for name, cls in CHANNELS.items()]
+
+    async def notify(self, rule: str, subject: str, text: str, force: bool = False) -> dict[str, str]:
+        conf = self.get_conf()
+        if not force and not conf.get("rules", {}).get(rule):
+            return {}
+        results: dict[str, str] = {}
+        for channel in self.channels():
+            if not channel.configured():
+                continue
+            try:
+                await channel.send(subject, text)
+                results[channel.name] = "ok"
+            except Exception as exc:
+                log.warning("Benachrichtigung über %s fehlgeschlagen: %s", channel.name, exc)
+                results[channel.name] = f"Fehler: {exc}"
+        return results

@@ -1,0 +1,191 @@
+"""Read side: history for the charts, totals, ratios and the euro evaluation."""
+
+from __future__ import annotations
+
+import bisect
+from datetime import date, datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from .db import ENERGY_FIELDS, Database
+from .prices import household_ct
+from .timeutil import day_bounds
+
+MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
+
+
+def kpis(t: dict[str, float]) -> dict[str, float | None]:
+    pv, load = t.get("pv_wh", 0.0), t.get("load_wh", 0.0)
+    imp, exp = t.get("import_wh", 0.0), t.get("export_wh", 0.0)
+    self_used = max(0.0, pv - exp)
+    return {
+        "self_consumption_wh": self_used,
+        "self_consumption_rate": (self_used / pv) if pv > 0 else None,
+        "autarky_rate": (1 - imp / load) if load > 0 else None,
+        "direct_use_wh": max(0.0, self_used - t.get("bat_charge_wh", 0.0)),
+    }
+
+
+def _sum(rows: list[dict[str, Any]]) -> dict[str, float]:
+    return {f: round(sum((r.get(f) or 0.0) for r in rows), 1) for f in ENERGY_FIELDS}
+
+
+class Stats:
+    def __init__(self, db: Database, zone: ZoneInfo, get_tariff):
+        self.db = db
+        self.zone = zone
+        self.get_tariff = get_tariff
+
+    # --- euro ---------------------------------------------------------------------------
+    def _prices(self, start: int, end: int) -> tuple[list[int], list[float]]:
+        rows = self.db.query("SELECT ts, eur_mwh FROM prices WHERE ts >= ? AND ts < ? ORDER BY ts", (start - 3600, end))
+        return [r["ts"] for r in rows], [r["eur_mwh"] for r in rows]
+
+    def finance(self, start: int, end: int, daily_rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Euro figures for [start, end). Five-minute rows use the price of their interval;
+        days that only exist as daily values (imports) use the fixed price."""
+        tariff = self.get_tariff()
+        feed = float(tariff["feedin_ct"]) / 100
+        stamps, prices = self._prices(start, end)
+        samples = self.db.query(
+            "SELECT ts, pv_wh, import_wh, export_wh, ev_wh, ev_pv_wh, ev_bat_wh FROM samples WHERE ts >= ? AND ts < ?",
+            (start, end),
+        )
+        cost = revenue = savings = ev_cost = 0.0
+        price_weight = imp_total = 0.0
+        covered_days: set[str] = set()
+        for s in samples:
+            i = bisect.bisect_right(stamps, s["ts"]) - 1
+            eur_mwh = prices[i] if i >= 0 and s["ts"] - stamps[i] < 3600 else None
+            ct = household_ct(eur_mwh, tariff) / 100
+            imp = (s["import_wh"] or 0) / 1000
+            cost += imp * ct
+            revenue += (s["export_wh"] or 0) / 1000 * feed
+            self_used = max(0.0, (s["pv_wh"] or 0) - (s["export_wh"] or 0)) / 1000
+            savings += self_used * ct
+            ev_grid = max(0.0, (s["ev_wh"] or 0) - (s["ev_pv_wh"] or 0) - (s["ev_bat_wh"] or 0)) / 1000
+            ev_cost += ev_grid * ct + ((s["ev_pv_wh"] or 0) + (s["ev_bat_wh"] or 0)) / 1000 * feed
+            price_weight += imp * ct
+            imp_total += imp
+            covered_days.add(datetime.fromtimestamp(s["ts"], self.zone).date().isoformat())
+        fixed = float(tariff["import_ct"]) / 100
+        for d in daily_rows or []:
+            if d["day"] in covered_days:
+                continue
+            imp = (d.get("import_wh") or 0) / 1000
+            cost += imp * fixed
+            revenue += (d.get("export_wh") or 0) / 1000 * feed
+            savings += max(0.0, (d.get("pv_wh") or 0) - (d.get("export_wh") or 0)) / 1000 * fixed
+            ev_grid = max(0.0, (d.get("ev_wh") or 0) - (d.get("ev_pv_wh") or 0) - (d.get("ev_bat_wh") or 0)) / 1000
+            ev_cost += ev_grid * fixed + ((d.get("ev_pv_wh") or 0) + (d.get("ev_bat_wh") or 0)) / 1000 * feed
+        return {
+            "import_cost_eur": round(cost, 2),
+            "feedin_revenue_eur": round(revenue, 2),
+            "savings_eur": round(savings, 2),
+            "benefit_eur": round(savings + revenue, 2),
+            "ev_cost_eur": round(ev_cost, 2),
+            "avg_import_ct": round(price_weight / imp_total * 100, 2) if imp_total else None,
+            "feedin_ct": float(tariff["feedin_ct"]),
+            "price_mode": tariff["import_mode"],
+            "estimated": not tariff.get("user_set", False),
+        }
+
+    # --- history ------------------------------------------------------------------------
+    def day(self, day: str) -> dict[str, Any]:
+        start, end = day_bounds(day, self.zone)
+        points = self.db.query(
+            "SELECT ts, pv_w, load_w, import_w, export_w, bat_charge_w, bat_discharge_w, ev_w, soc, source FROM samples "
+            "WHERE ts >= ? AND ts < ? ORDER BY ts",
+            (start, end),
+        )
+        inv: dict[str, list] = {}
+        for r in self.db.query(
+            "SELECT ts, device, power_w, energy_wh FROM inverter_samples WHERE ts >= ? AND ts < ? ORDER BY ts", (start, end)
+        ):
+            inv.setdefault(r["device"], []).append([r["ts"], r["power_w"], r["energy_wh"]])
+        daily = self.db.one("SELECT * FROM daily WHERE day=?", (day,))
+        totals = {f: (daily or {}).get(f, 0.0) for f in ENERGY_FIELDS}
+        stamps, prices = self._prices(start, end)
+        return {
+            "period": "day",
+            "key": day,
+            "points": points,
+            "inverters": inv,
+            "inverter_totals": self._inverter_totals("day = ?", (day,)),
+            "totals": totals,
+            "peak_w": (daily or {}).get("pv_peak_w"),
+            "soc_min": (daily or {}).get("soc_min"),
+            "soc_max": (daily or {}).get("soc_max"),
+            "kpi": kpis(totals),
+            "finance": self.finance(start, end, [daily] if daily else []),
+            "prices": [[t, p] for t, p in zip(stamps, prices) if start <= t < end],
+            "source": (daily or {}).get("source"),
+        }
+
+    def _inverter_totals(self, where: str, params: tuple) -> dict[str, float]:
+        return {
+            r["device"]: r["e"]
+            for r in self.db.query(f"SELECT device, SUM(energy_wh) AS e FROM inverter_daily WHERE {where} GROUP BY device", params)
+        }
+
+    def _range(self, first: str, last_excl: str, group: str, label) -> dict[str, Any]:
+        rows = self.db.query("SELECT * FROM daily WHERE day >= ? AND day < ? ORDER BY day", (first, last_excl))
+        groups: dict[str, list] = {}
+        for r in rows:
+            groups.setdefault(group_key(r["day"], group), []).append(r)
+        buckets = []
+        for key, rs in groups.items():
+            t = _sum(rs)
+            buckets.append({"key": key, "label": label(key), **t, "pv_peak_w": max((r["pv_peak_w"] or 0) for r in rs), "days": len(rs), **kpis(t)})
+        inv: dict[str, dict[str, float]] = {}
+        for r in self.db.query("SELECT day, device, energy_wh FROM inverter_daily WHERE day >= ? AND day < ?", (first, last_excl)):
+            k = group_key(r["day"], group)
+            inv.setdefault(r["device"], {})
+            inv[r["device"]][k] = inv[r["device"]].get(k, 0.0) + (r["energy_wh"] or 0)
+        totals = _sum(rows)
+        lo = max(first, "1970-01-02")
+        hi = min(last_excl, "2200-01-01")
+        start = day_bounds(lo, self.zone)[0]
+        end = day_bounds(hi, self.zone)[0]
+        return {
+            "buckets": buckets,
+            "inverters": inv,
+            "inverter_totals": self._inverter_totals("day >= ? AND day < ?", (first, last_excl)),
+            "totals": totals,
+            "kpi": kpis(totals),
+            "finance": self.finance(start, end, rows),
+            "peak_w": max((r["pv_peak_w"] or 0) for r in rows) if rows else None,
+        }
+
+    def month(self, month: str) -> dict[str, Any]:
+        y, m = map(int, month.split("-"))
+        nxt = f"{y + (m == 12)}-{(m % 12) + 1:02d}-01"
+        return {"period": "month", "key": month, **self._range(f"{y}-{m:02d}-01", nxt, "day", lambda k: str(int(k[8:10])))}
+
+    def year(self, year: int) -> dict[str, Any]:
+        return {"period": "year", "key": str(year), **self._range(f"{year}-01-01", f"{year + 1}-01-01", "month", lambda k: MONTHS[int(k[5:7]) - 1])}
+
+    def total(self) -> dict[str, Any]:
+        return {"period": "total", "key": "total", **self._range("0000-01-01", "9999-12-31", "year", lambda k: k)}
+
+    def bounds(self) -> dict[str, Any]:
+        r = self.db.one("SELECT MIN(day) AS first, MAX(day) AS last FROM daily")
+        return {"first": r["first"] if r else None, "last": r["last"] if r else None}
+
+
+def group_key(day: str, group: str) -> str:
+    if group == "day":
+        return day
+    if group == "month":
+        return day[:7]
+    return day[:4]
+
+
+def today(zone: ZoneInfo) -> str:
+    return datetime.now(zone).date().isoformat()
+
+
+def parse_day(value: str | None, zone: ZoneInfo) -> str:
+    if not value:
+        return today(zone)
+    return date.fromisoformat(value).isoformat()

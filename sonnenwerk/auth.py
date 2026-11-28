@@ -1,0 +1,87 @@
+"""Optional sign-in through authentik (OIDC). Locally the app runs without login
+(AUTH_MODE=none); with AUTH_MODE=oidc and OIDC_* set, every page and API call needs a
+session. Redirect URI to register in authentik: https://<host>/auth/callback"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from .config import Config
+
+log = logging.getLogger(__name__)
+
+PUBLIC_PREFIXES = ("/health", "/auth/", "/assets/", "/favicon", "/manifest.webmanifest", "/icon")
+
+
+def build_router(config: Config) -> APIRouter:
+    router = APIRouter()
+    oauth = None
+    if config.oidc_enabled:
+        from authlib.integrations.starlette_client import OAuth
+
+        oauth = OAuth()
+        oauth.register(
+            "authentik",
+            client_id=config.oidc_client_id,
+            client_secret=config.oidc_client_secret,
+            server_metadata_url=config.oidc_discovery_url,
+            client_kwargs={"scope": "openid email profile groups"},
+        )
+
+    @router.get("/auth/login")
+    async def login(request: Request):
+        if oauth is None:
+            return RedirectResponse("/")
+        redirect_uri = str(request.url_for("auth_callback"))
+        return await oauth.authentik.authorize_redirect(request, redirect_uri)
+
+    @router.get("/auth/callback", name="auth_callback")
+    async def callback(request: Request):
+        if oauth is None:
+            return RedirectResponse("/")
+        token = await oauth.authentik.authorize_access_token(request)
+        info: dict[str, Any] = token.get("userinfo") or {}
+        groups = info.get("groups") or []
+        if config.oidc_allowed_group and config.oidc_allowed_group not in groups:
+            return JSONResponse({"detail": "Kein Zugriff für dieses Konto"}, status_code=403)
+        request.session["user"] = {
+            "sub": info.get("sub"),
+            "name": info.get("name") or info.get("preferred_username") or info.get("email"),
+            "email": info.get("email"),
+        }
+        return RedirectResponse(request.session.pop("next", "/"))
+
+    @router.get("/auth/logout")
+    async def logout(request: Request):
+        request.session.clear()
+        return RedirectResponse("/")
+
+    @router.get("/api/me")
+    async def me(request: Request):
+        if not config.oidc_enabled:
+            return {"auth": "none", "user": None}
+        return {"auth": "oidc", "user": request.session.get("user"), "provider": config.oidc_provider_name}
+
+    return router
+
+
+class AuthMiddleware(BaseHTTPMiddleware):
+    def __init__(self, app, config: Config):
+        super().__init__(app)
+        self.config = config
+
+    async def dispatch(self, request: Request, call_next):
+        if not self.config.oidc_enabled:
+            return await call_next(request)
+        path = request.url.path
+        if path.startswith(PUBLIC_PREFIXES) or path == "/api/me" or request.session.get("user"):
+            return await call_next(request)
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "Anmeldung erforderlich"}, status_code=401)
+        request.session["next"] = path
+        return RedirectResponse("/auth/login")

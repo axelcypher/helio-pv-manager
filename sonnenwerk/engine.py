@@ -1,0 +1,379 @@
+"""The running core: polls the devices, keeps the live state, books energy, runs the
+charging control, records events and sends notifications."""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import logging
+import time
+from datetime import datetime
+from typing import Any
+
+from .config import Config
+from .controller import MODES, ChargeController
+from .db import ENERGY_FIELDS, Database
+from .devices import AbbTerraAC, Driver, SmaInverter, SmaStorage, make_driver
+from .energy import Accumulator
+from .notify import Notifier
+from .prices import fetch_prices, household_ct
+from .settings import Settings
+from .stats import Stats
+from .timeutil import day_bounds, local_day, tz
+
+log = logging.getLogger(__name__)
+
+OFFLINE_AFTER = 3  # failed polls before a device counts as offline
+EVENT_RULES = {
+    "device_offline": "device_offline",
+    "device_error": "device_error",
+    "charge_start": "charge_start",
+    "charge_end": "charge_end",
+    "battery_full": "battery_full",
+    "control_fallback": "control_fallback",
+}
+
+
+class Engine:
+    def __init__(self, config: Config, db: Database, settings: Settings):
+        self.config = config
+        self.db = db
+        self.settings = settings
+        self.zone = tz(config.timezone)
+        self.source = "sim" if config.simulation else "live"
+        self.drivers: list[Driver] = []
+        self.accumulator = Accumulator(db, self.zone, self.source)
+        self.controller = ChargeController(lambda: self.settings.get("charging"), self.event)
+        self.controller.enabled = config.control_enabled
+        self.controller.storage_control = True
+        self.notifier = Notifier(config, lambda: self.settings.get("notifications"))
+        self.stats = Stats(db, self.zone, lambda: self.settings.get("tariff"))
+        self.live: dict[str, Any] = {}
+        self.history: collections.deque = collections.deque(maxlen=int(6 * 3600 / max(1.0, config.poll_interval)))
+        self.subscribers: set[asyncio.Queue] = set()
+        self.fail_counts: dict[str, int] = {}
+        self.offline_reported: set[str] = set()
+        self.last_status: dict[str, str] = {}
+        self.session: dict[str, Any] | None = None
+        self.was_plugged: bool | None = None
+        self.was_charging = False
+        self.battery_full_day: str | None = None
+        self.tasks: list[asyncio.Task] = []
+        self.price_status: dict[str, Any] = {"last": None, "error": None, "count": 0}
+        self._rebuild = True
+        settings.on_change(self._settings_changed)
+
+    # --- lifecycle ----------------------------------------------------------------------
+    def _settings_changed(self, key: str) -> None:
+        if key == "devices":
+            self._rebuild = True
+
+    def _build_drivers(self) -> None:
+        for d in self.drivers:
+            d.close()
+        self.drivers = [d for d in (make_driver(c) for c in self.settings.get("devices")) if d is not None]
+        self.controller.wallbox = next((d for d in self.drivers if isinstance(d, AbbTerraAC)), None)
+        self.controller.storage = next((d for d in self.drivers if isinstance(d, SmaStorage)), None)
+        self.controller.state.timeout_set = False
+        self._rebuild = False
+
+    async def start(self) -> None:
+        self._resume_session()
+        self.tasks = [
+            asyncio.create_task(self._poll_loop(), name="poll"),
+            asyncio.create_task(self._price_loop(), name="prices"),
+            asyncio.create_task(self._daily_loop(), name="daily"),
+        ]
+
+    async def stop(self) -> None:
+        for t in self.tasks:
+            t.cancel()
+        for t in self.tasks:
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+        self.accumulator.flush()
+        await self.controller.restore()
+        for d in self.drivers:
+            d.close()
+
+    # --- events -------------------------------------------------------------------------
+    async def event(self, level: str, category: str, message: str, device: str | None = None, notify: bool = True) -> None:
+        self.db.execute(
+            "INSERT INTO events (ts, level, category, device, message, source) VALUES (?,?,?,?,?,?)",
+            (int(time.time()), level, category, device, message, self.source),
+        )
+        log.info("Ereignis [%s] %s: %s", level, category, message)
+        rule = EVENT_RULES.get(category)
+        if notify and rule:
+            subject = message if len(message) < 70 else message[:67] + "…"
+            asyncio.create_task(self.notifier.notify(rule, subject, message))
+
+    # --- polling ------------------------------------------------------------------------
+    async def _poll_loop(self) -> None:
+        while True:
+            started = time.monotonic()
+            try:
+                await self.poll_once()
+            except Exception:
+                log.exception("Abfrage fehlgeschlagen")
+            await asyncio.sleep(max(0.5, self.config.poll_interval - (time.monotonic() - started)))
+
+    async def poll_once(self, now: float | None = None) -> dict[str, Any]:
+        if self._rebuild:
+            self._build_drivers()
+        now = now or time.time()
+        silenced = now < self.controller.silence_wallbox_until or self.controller.state.test is not None
+        active = [d for d in self.drivers if not (silenced and isinstance(d, AbbTerraAC))]
+        await asyncio.gather(*(d.update() for d in active))
+        await self._device_events()
+        snap = self._snapshot(now)
+        if snap["has_data"]:
+            closed = self.accumulator.add(now, snap)
+            if closed is not None:
+                self._today_cache = None
+        await self.controller.tick(snap, now)
+        snap["control"] = self.controller.state.as_dict()
+        await self._ev_tracking(snap, now)
+        snap["today"] = self.today_totals()
+        self.live = snap
+        self.history.append({k: snap[k] for k in ("ts", "pv_w", "load_w", "import_w", "export_w", "bat_charge_w", "bat_discharge_w", "ev_w", "soc")})
+        for q in list(self.subscribers):
+            if q.qsize() < 5:
+                q.put_nowait(snap)
+        return snap
+
+    def _snapshot(self, now: float) -> dict[str, Any]:
+        inverters: dict[str, Any] = {}
+        counters: dict[str, float | None] = {}
+        storage = wallbox = None
+        for d in self.drivers:
+            v = d.state.values if d.state.online else None
+            if isinstance(d, SmaInverter):
+                inverters[d.id] = {"name": d.name, "online": d.state.online, "power_w": (v or {}).get("power_w", 0), "day_wh": (v or {}).get("day_wh"), "values": v}
+                if v:
+                    counters["inv_total:" + d.id] = v.get("total_wh")
+            elif isinstance(d, SmaStorage):
+                storage = v
+                if v:
+                    counters["grid_import_total_wh"] = v.get("grid_import_total_wh")
+                    counters["grid_export_total_wh"] = v.get("grid_export_total_wh")
+                    counters["bat_charge_total_wh"] = v.get("charge_total_wh")
+                    counters["bat_discharge_total_wh"] = v.get("discharge_total_wh")
+            elif isinstance(d, AbbTerraAC):
+                wallbox = v
+        pv = float(sum(i["power_w"] or 0 for i in inverters.values()))
+        imp = float((storage or {}).get("grid_import_w", 0) or 0)
+        exp = float((storage or {}).get("grid_export_w", 0) or 0)
+        charge = float((storage or {}).get("charge_w", 0) or 0)
+        discharge = float((storage or {}).get("discharge_w", 0) or 0)
+        ev = float((wallbox or {}).get("power_w", 0) or 0)
+        load = max(0.0, pv + imp + discharge - exp - charge)
+        return {
+            "ts": now,
+            "simulation": self.config.simulation,
+            "has_data": storage is not None or any(i["online"] for i in inverters.values()),
+            "pv_w": round(pv, 1),
+            "import_w": imp,
+            "export_w": exp,
+            "grid_w": imp - exp,
+            "bat_charge_w": charge,
+            "bat_discharge_w": discharge,
+            "battery_w": discharge - charge,
+            "ev_w": ev,
+            "load_w": round(load, 1),
+            "house_w": round(max(0.0, load - ev), 1),
+            "soc": (storage or {}).get("soc"),
+            "inverters": inverters,
+            "storage": storage,
+            "wallbox": wallbox,
+            "counters": counters,
+            "devices": [d.state.as_dict() for d in self.drivers],
+            "price_ct": self.current_price_ct(now),
+        }
+
+    def current_price_ct(self, now: float) -> float:
+        row = self.db.one("SELECT eur_mwh, ts FROM prices WHERE ts <= ? ORDER BY ts DESC LIMIT 1", (int(now),))
+        eur = row["eur_mwh"] if row and now - row["ts"] < 3600 else None
+        return round(household_ct(eur, self.settings.get("tariff")), 2)
+
+    _today_cache: dict[str, float] | None = None
+
+    def today_totals(self) -> dict[str, float]:
+        day = local_day(time.time(), self.zone)
+        row = self.db.one("SELECT * FROM daily WHERE day=?", (day,)) or {}
+        totals = {f: float(row.get(f) or 0.0) for f in ENERGY_FIELDS}
+        b = self.accumulator.bucket
+        if b is not None and local_day(b.start, self.zone) == day:
+            totals["pv_wh"] += sum(b.inv_integrated.values()) if b.inv_integrated else b.integrated.get("pv_w", 0.0)
+            totals["import_wh"] += b.integrated.get("import_w", 0.0)
+            totals["export_wh"] += b.integrated.get("export_w", 0.0)
+            totals["bat_charge_wh"] += b.integrated.get("bat_charge_w", 0.0)
+            totals["bat_discharge_wh"] += b.integrated.get("bat_discharge_w", 0.0)
+            totals["ev_wh"] += b.integrated.get("ev_w", 0.0)
+            totals["load_wh"] += b.integrated.get("load_w", 0.0)
+        totals = {k: round(v, 1) for k, v in totals.items()}
+        from .stats import kpis
+
+        totals.update({k: v for k, v in kpis(totals).items()})
+        totals["pv_peak_w"] = row.get("pv_peak_w")
+        return totals
+
+    async def _device_events(self) -> None:
+        for d in self.drivers:
+            st = d.state
+            if st.online:
+                self.fail_counts[d.id] = 0
+                if d.id in self.offline_reported:
+                    self.offline_reported.discard(d.id)
+                    await self.event("info", "device_offline", f"{d.name} ist wieder erreichbar", d.id)
+                status = st.values.get("status")
+                if status and self.last_status.get(d.id) not in (None, status) and status in ("Fehler", "Warnung"):
+                    await self.event("error" if status == "Fehler" else "warning", "device_error", f"{d.name}: Zustand {status}", d.id)
+                if isinstance(d, AbbTerraAC) and st.values.get("error_code"):
+                    if self.last_status.get(d.id + ":err") != str(st.values["error_code"]):
+                        await self.event("error", "device_error", f"{d.name}: Fehlercode {st.values['error_code']}", d.id)
+                    self.last_status[d.id + ":err"] = str(st.values["error_code"])
+                if status:
+                    self.last_status[d.id] = status
+            else:
+                self.fail_counts[d.id] = self.fail_counts.get(d.id, 0) + 1
+                if self.fail_counts[d.id] == OFFLINE_AFTER and d.id not in self.offline_reported:
+                    self.offline_reported.add(d.id)
+                    await self.event("warning", "device_offline", f"{d.name} ist nicht erreichbar ({st.last_error})", d.id)
+
+    # --- charging sessions --------------------------------------------------------------
+    def _resume_session(self) -> None:
+        row = self.db.one("SELECT * FROM ev_sessions WHERE end_ts IS NULL ORDER BY id DESC LIMIT 1")
+        if row:
+            self.session = dict(row) | {"_last": None}
+
+    async def _ev_tracking(self, snap: dict[str, Any], now: float) -> None:
+        wb = snap.get("wallbox")
+        if wb is None:
+            return
+        plugged, charging = bool(wb.get("plugged")), bool(wb.get("charging"))
+        mode = self.settings.get("charging")["mode"]
+        if plugged and self.session is None:
+            cur = self.db.execute(
+                "INSERT INTO ev_sessions (start_ts, mode, source) VALUES (?,?,?)", (int(now), mode, self.source)
+            )
+            self.session = {"id": cur.lastrowid, "start_ts": int(now), "energy_wh": 0.0, "pv_wh": 0.0, "bat_wh": 0.0, "max_power_w": 0.0, "cost_eur": 0.0, "_last": None}
+        if self.session is not None:
+            s = self.session
+            if s.get("_last") is not None:
+                dt = min(now - s["_last"], 30.0)
+                e = snap["ev_w"] * dt / 3600
+                house = snap["house_w"]
+                pv_share = max(0.0, min(snap["ev_w"], snap["pv_w"] - house))
+                bat_share = max(0.0, min(snap["ev_w"] - pv_share, snap["bat_discharge_w"]))
+                s["energy_wh"] += e
+                s["pv_wh"] += pv_share * dt / 3600
+                s["bat_wh"] += bat_share * dt / 3600
+                grid_wh = max(0.0, e - (pv_share + bat_share) * dt / 3600)
+                feed = self.settings.get("tariff")["feedin_ct"] / 100
+                s["cost_eur"] = (s.get("cost_eur") or 0.0) + grid_wh / 1000 * snap["price_ct"] / 100 + (pv_share + bat_share) * dt / 3600 / 1000 * feed
+            s["_last"] = now
+            s["max_power_w"] = max(s.get("max_power_w") or 0.0, snap["ev_w"])
+            if charging and not self.was_charging:
+                await self.event("info", "charge_start", f"Auto lädt ({snap['ev_w'] / 1000:.1f} kW, Modus {MODES.get(mode, mode)})", "wallbox")
+            if not plugged:
+                self._finish_session(now)
+                share = (s["pv_wh"] + s["bat_wh"]) / s["energy_wh"] * 100 if s["energy_wh"] > 0 else 0
+                if s["energy_wh"] > 50:
+                    await self.event(
+                        "info", "charge_end",
+                        f"Ladevorgang beendet: {s['energy_wh'] / 1000:.1f} kWh geladen, {share:.0f} % aus PV und Batterie, ca. {s['cost_eur']:.2f} €",
+                        "wallbox",
+                    )
+            elif int(now) % 60 < self.config.poll_interval:
+                self._save_session()
+        self.was_plugged, self.was_charging = plugged, charging
+
+    def _save_session(self) -> None:
+        s = self.session
+        if s:
+            self.db.execute(
+                "UPDATE ev_sessions SET energy_wh=?, pv_wh=?, bat_wh=?, max_power_w=?, cost_eur=? WHERE id=?",
+                (round(s["energy_wh"], 1), round(s["pv_wh"], 1), round(s["bat_wh"], 1), s["max_power_w"], round(s.get("cost_eur") or 0, 2), s["id"]),
+            )
+
+    def _finish_session(self, now: float) -> None:
+        self._save_session()
+        self.db.execute("UPDATE ev_sessions SET end_ts=? WHERE id=?", (int(now), self.session["id"]))
+        self.session = None
+
+    # --- background ---------------------------------------------------------------------
+    async def _price_loop(self) -> None:
+        if not self.config.fetch_prices:
+            return
+        while True:
+            try:
+                n = await fetch_prices(self.db, self.config.price_api_url, self.zone)
+                self.price_status = {"last": time.time(), "error": None, "count": n}
+            except Exception as exc:
+                self.price_status = {"last": time.time(), "error": str(exc), "count": 0}
+                log.warning("Strompreise nicht abrufbar: %s", exc)
+            await asyncio.sleep(3600)
+
+    async def _daily_loop(self) -> None:
+        sent_for = None
+        while True:
+            await asyncio.sleep(60)
+            try:
+                now = datetime.now(self.zone)
+                day = now.date().isoformat()
+                if now.hour == 21 and now.minute >= 30 and sent_for != day:
+                    sent_for = day
+                    await self._daily_summary(day)
+                if now.hour == 3 and now.minute < 2:
+                    self.retention()
+                soc = (self.live or {}).get("soc")
+                if soc is not None and soc >= 100 and self.battery_full_day != day:
+                    self.battery_full_day = day
+                    await self.event("info", "battery_full", f"Batterie ist voll ({now:%H:%M} Uhr)", "sbs37")
+            except Exception:
+                log.exception("Tagesaufgaben fehlgeschlagen")
+
+    async def _daily_summary(self, day: str) -> None:
+        t = self.today_totals()
+        text = (
+            f"Erzeugung {t['pv_wh'] / 1000:.1f} kWh, Verbrauch {t['load_wh'] / 1000:.1f} kWh, "
+            f"Netzbezug {t['import_wh'] / 1000:.1f} kWh, Einspeisung {t['export_wh'] / 1000:.1f} kWh, "
+            f"Auto {t['ev_wh'] / 1000:.1f} kWh. Autarkie {((t.get('autarky_rate') or 0) * 100):.0f} %."
+        )
+        await self.notifier.notify("daily_summary", f"Tagesbilanz {day}", text)
+
+    def retention(self) -> dict[str, int]:
+        r = self.settings.get("retention")
+        out = {}
+        if r.get("samples_days"):
+            cutoff = int(time.time()) - int(r["samples_days"]) * 86400
+            out["samples"] = self.db.execute("DELETE FROM samples WHERE ts < ?", (cutoff,)).rowcount
+            self.db.execute("DELETE FROM inverter_samples WHERE ts < ?", (cutoff,))
+        if r.get("events_days"):
+            cutoff = int(time.time()) - int(r["events_days"]) * 86400
+            out["events"] = self.db.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount
+        return out
+
+    def storage_report(self) -> dict[str, Any]:
+        size = self.db.size_bytes()
+        counts = {t: self.db.one(f"SELECT COUNT(*) AS n FROM {t}")["n"] for t in ("samples", "inverter_samples", "daily", "events", "ev_sessions", "prices")}
+        days = self.db.one("SELECT COUNT(*) AS n FROM daily WHERE day IN (SELECT DISTINCT day FROM daily)")["n"] or 0
+        sample_days = self.db.one("SELECT (MAX(ts) - MIN(ts)) / 86400.0 AS d FROM samples")["d"] or 0
+        per_day = size / sample_days if sample_days and sample_days > 1 else None
+        return {
+            "db_bytes": size,
+            "rows": counts,
+            "days_with_data": days,
+            "bytes_per_day": round(per_day) if per_day else None,
+            "projected_bytes_per_year": round(per_day * 365) if per_day else 300 * 365 * 330,
+        }
+
+    def purge_source(self, source: str) -> dict[str, int]:
+        out = {}
+        with self.db.tx() as conn:
+            for table in ("samples", "inverter_samples", "daily", "inverter_daily", "events", "ev_sessions"):
+                out[table] = conn.execute(f"DELETE FROM {table} WHERE source=?", (source,)).rowcount
+        return out

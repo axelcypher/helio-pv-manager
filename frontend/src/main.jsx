@@ -1,0 +1,106 @@
+import { render } from 'preact'
+import { useEffect, useState } from 'preact/hooks'
+import './style.css'
+import { api, useLive } from './api'
+import { Overview } from './pages/Overview'
+import { History } from './pages/History'
+import { Charging } from './pages/Charging'
+import { Finance } from './pages/Finance'
+import { Events } from './pages/Events'
+import { SettingsPage } from './pages/Settings'
+
+const ROUTES = [
+  { path: 'uebersicht', label: 'Übersicht', icon: 'M3 12l9-8 9 8M5 10v10h14V10' },
+  { path: 'verlauf', label: 'Verlauf', icon: 'M4 19V5M4 19h16M8 15l3-4 3 2 5-6' },
+  { path: 'laden', label: 'Laden', icon: 'M7 17h6a2 2 0 002-2V7l-3-3H7a2 2 0 00-2 2v9a2 2 0 002 2zM10 8l-2 4h4l-2 4M15 9h2a2 2 0 012 2v5a1.5 1.5 0 003 0V9l-3-3' },
+  { path: 'finanzen', label: 'Finanzen', icon: 'M17 6.5A7 7 0 1017 17.5M4 10h9M4 14h9' },
+  { path: 'ereignisse', label: 'Ereignisse', icon: 'M12 8v5M12 16.5v.5M10.3 3.9L2.5 17.5A2 2 0 004.2 20.5h15.6a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z' },
+  { path: 'einstellungen', label: 'Einstellungen', icon: 'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z' },
+]
+
+export function NavIcon({ d, size = 22 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  )
+}
+
+function useRoute() {
+  const get = () => {
+    const [path, query] = (window.location.hash.replace(/^#\/?/, '') || 'uebersicht').split('?')
+    return { path, params: new URLSearchParams(query || '') }
+  }
+  const [route, setRoute] = useState(get)
+  useEffect(() => {
+    const on = () => setRoute(get())
+    window.addEventListener('hashchange', on)
+    return () => window.removeEventListener('hashchange', on)
+  }, [])
+  return route
+}
+
+export const navigate = (path) => { window.location.hash = '#/' + path }
+
+function App() {
+  const route = useRoute()
+  const [live, connected] = useLive()
+  const [me, setMe] = useState(null)
+  useEffect(() => { api('/api/me').then(setMe).catch(() => {}) }, [])
+  const page = ROUTES.find((r) => r.path === route.path) || ROUTES[0]
+  const props = { live, params: route.params }
+  return (
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="brand">
+          <img src="/icon.svg" alt="" width="34" height="34" />
+          <div>
+            <div class="brand-name">Sonnenwerk</div>
+            <div class="brand-sub">der Anlage</div>
+          </div>
+        </div>
+        <nav>
+          {ROUTES.map((r) => (
+            <a href={`#/${r.path}`} class={r.path === page.path ? 'active' : ''}>
+              <NavIcon d={r.icon} /> <span>{r.label}</span>
+            </a>
+          ))}
+        </nav>
+        <div class="sidebar-foot">
+          <span class={`dot ${connected ? 'ok' : 'off'}`} /> {connected ? 'Live verbunden' : 'Verbinde …'}
+          {live?.simulation && <div class="sim-badge">Simulation</div>}
+          {me?.user && <div class="muted small">{me.user.name} · <a href="/auth/logout">Abmelden</a></div>}
+        </div>
+      </aside>
+      <main>
+        <header class="topbar">
+          <img src="/icon.svg" alt="" width="28" height="28" />
+          <h1>{page.label}</h1>
+          <span class={`dot ${connected ? 'ok' : 'off'}`} title={connected ? 'Live verbunden' : 'Keine Verbindung'} />
+          {live?.simulation && <span class="sim-badge">Simulation</span>}
+        </header>
+        {live?.simulation && (
+          <div class="banner">Die Werte stammen aus dem Simulator. Echte Geräte werden in den Einstellungen eingetragen.</div>
+        )}
+        <div class="content">
+          {page.path === 'uebersicht' && <Overview {...props} />}
+          {page.path === 'verlauf' && <History {...props} />}
+          {page.path === 'laden' && <Charging {...props} />}
+          {page.path === 'finanzen' && <Finance {...props} />}
+          {page.path === 'ereignisse' && <Events {...props} />}
+          {page.path === 'einstellungen' && <SettingsPage {...props} />}
+        </div>
+      </main>
+      <nav class="bottombar">
+        {ROUTES.filter((r) => r.path !== 'ereignisse').map((r) => (
+          <a href={`#/${r.path}`} class={r.path === page.path ? 'active' : ''}>
+            <NavIcon d={r.icon} size={22} />
+            <span>{r.label === 'Einstellungen' ? 'Mehr' : r.label}</span>
+          </a>
+        ))}
+      </nav>
+    </div>
+  )
+}
+
+render(<App />, document.getElementById('app'))
