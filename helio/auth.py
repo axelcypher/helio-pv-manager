@@ -37,7 +37,7 @@ def build_router(config: Config) -> APIRouter:
             client_id=config.oidc_client_id,
             client_secret=config.oidc_client_secret,
             server_metadata_url=config.oidc_discovery_url,
-            client_kwargs={"scope": "openid email profile groups"},
+            client_kwargs={"scope": "openid email profile"},
         )
 
     @router.get("/auth/login")
