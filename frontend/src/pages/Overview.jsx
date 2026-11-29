@@ -1,11 +1,12 @@
 import { useMemo } from 'preact/hooks'
 import { useApi } from '../api'
 import { EnergyFlow } from '../components/EnergyFlow'
+import { HouseFlow } from '../components/HouseFlow'
 import { Chart, COLORS, themeVars } from '../components/Chart'
 import { dayOption, estimatedRanges } from '../components/options'
 import { rangeText } from './History'
 
-import { Card, Kpi, Tile, Num, SplitBar } from '../components/ui'
+import { Card, Kpi, Tile, Num, SplitBar, DataGapNotice } from '../components/ui'
 import { power, kwh, energy, num, ago, eur, pct } from '../format'
 
 
@@ -18,7 +19,7 @@ export function Overview({ live, site }) {
   const [year] = useApi('/api/history/year', [], 900000)
   const [total] = useApi('/api/history/total', [], 900000)
   const [roofs] = useApi('/api/roofs', [], 15000)
-  const option = useMemo(() => (day ? dayOption(day, { compact: true }) : null), [day])
+  const option = useMemo(() => (day ? dayOption(day, { compact: true, simple: true }) : null), [day])
   const t = live?.today || {}
   const directPv = Math.max(0, (t.pv_wh || 0) - (t.export_wh || 0) - (t.bat_charge_wh || 0))
   const kwp = site?.pv_kwp || 0
@@ -28,9 +29,9 @@ export function Overview({ live, site }) {
   return (
     <div class="dash">
       <Card title="Jetzt" class="c-12 hero" href="#/verlauf" subtitle={live ? undefined : 'Warte auf Daten …'}>
-        {day?.counting_since && <p class="notice small">Helio zählt heute erst seit {new Date(day.counting_since * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr. Die Tageswerte sind deshalb kleiner als beim Wechselrichter.</p>}
+        <DataGapNotice day={day} />
         <div class="flow-wrap">
-          <EnergyFlow live={live} />
+          {roofs?.flow?.view === 'house' ? <HouseFlow live={live} roofs={roofs} /> : <EnergyFlow live={live} />}
           <dl class="metric-list">
             <Metric label="Autarkie heute" value={t.autarky_rate != null && t.autarky_rate > 0.99 && t.autarky_rate < 1 && (t.import_wh || 0) > 0 ? 'über 99 %' : pct(t.autarky_rate)} sub="Verbrauch ohne Netzstrom" />
             <Metric label="Eigenverbrauch heute" value={pct(t.self_consumption_rate)} sub="Erzeugung selbst genutzt" />
@@ -40,13 +41,14 @@ export function Overview({ live, site }) {
         </div>
       </Card>
 
-      <Card title="Erzeugung" class="c-6" href="#/verlauf">
+      <Card title="Erzeugung" class="c-6" href="#/verlauf" subtitle="Strom, den die Wechselrichter ins Haus liefern">
         <div class="gen-grid">
           <Gauge watts={live?.pv_w} kwp={kwp} />
           <div class="minis">
             <Mini label="Heute" total={energy(t.pv_wh)} data={day ? (day.points || []).map((p) => p.pv_w || 0) : null} kind="area" />
-            <Mini label="Aktueller Monat" total={energy(month?.totals?.pv_wh)} data={month ? (month.buckets || []).map((b) => b.pv_wh || 0) : null} unit="Tag" />
-            <Mini label="Aktuelles Jahr" total={energy(year?.totals?.pv_wh)} data={year ? (year.buckets || []).map((b) => b.pv_wh || 0) : null} unit="Monat" />
+            {month && (month.buckets || []).filter((b) => b.pv_wh > 0).length > 1 && <Mini label="Aktueller Monat" total={energy(month?.totals?.pv_wh)} data={(month.buckets || []).map((b) => b.pv_wh || 0)} />}
+            {year && (year.buckets || []).filter((b) => b.pv_wh > 0).length > 1 && <Mini label="Aktuelles Jahr" total={energy(year?.totals?.pv_wh)} data={(year.buckets || []).map((b) => b.pv_wh || 0)} />}
+            {month && (month.buckets || []).filter((b) => b.pv_wh > 0).length <= 1 && <p class="faint small">Monats- und Jahresvergleich erscheinen, sobald Helio mehr als einen Tag aufgezeichnet hat.</p>}
           </div>
         </div>
       </Card>
@@ -161,8 +163,8 @@ function Gauge({ watts, kwp }) {
     <svg viewBox="0 0 240 150" class="gauge" role="img" aria-label={`Erzeugung jetzt ${power(watts)} von ${power(max)}`}>
       <path d={`M${120 - r},128 A${r},${r} 0 0 1 ${120 + r},128`} class="gauge-track" stroke-width="20" />
       <path d={`M${120 - r},128 A${r},${r} 0 0 1 ${120 + r},128`} class="gauge-value" stroke-width="20" style={{ strokeDasharray: `${v * len} ${len}` }} />
-      <text x="120" y="112" class="gauge-num">{n}<tspan class="gauge-unit" dx="4">{u}</tspan></text>
-      <text x="120" y="146" class="gauge-caption">jetzt</text>
+      <text x="120" y="112" class="gauge-num">{num(v * 100)}<tspan class="gauge-unit" dx="4">%</tspan></text>
+      <text x="120" y="146" class="gauge-caption">der Nennleistung</text>
       <text x={120 - r} y="146" class="gauge-scale" text-anchor="middle">0</text>
       <text x={120 + r} y="146" class="gauge-scale" text-anchor="middle">{num(max / 1000, 1)} kWp</text>
     </svg>
@@ -241,18 +243,19 @@ function RoofsCard({ data }) {
     const today = areas.reduce((x, a) => x + (a.today_wh || 0), 0)
     return (
       <Card title="Dachflächen" class="c-3" href="#/einstellungen?s=daecher">
-        <p class="muted">Noch nicht eingerichtet. Unter Einstellungen → Dachflächen lassen sich die {areas.length} Eingänge der Wechselrichter den Dächern zuordnen.</p>
         <div class="kpi-row">
-          <Kpi value={power(now)} label="alle Eingänge jetzt" />
+          <Kpi value={power(now)} label="an den Modulen jetzt" />
           <Kpi value={kwh(today)} label="heute" size="sm" align="right" />
         </div>
+        <p class="faint small" style={{ marginTop: 'var(--s3)' }}>Gemessen am Dach, vor den Wechselrichtern. Etwas mehr als die Erzeugung, weil beim Umwandeln in Haushaltsstrom rund 5 % verloren gehen.</p>
+        <p class="faint small"><a href="#/einstellungen?s=daecher">Eingänge den Dächern zuordnen</a></p>
       </Card>
     )
   }
   const sum = Math.max(1, areas.reduce((x, a) => x + (a.power_w || 0), 0))
   const named = (a, dir) => dir && a.name.toLowerCase().includes(dir.toLowerCase())
   return (
-    <Card title="Dachflächen" class="c-3" href="#/einstellungen?s=daecher" subtitle={data && !data.configured ? 'je Wechselrichter-Eingang, noch nicht zugeordnet' : undefined}>
+    <Card title="Dachflächen" class="c-3" href="#/einstellungen?s=daecher" subtitle={data && !data.configured ? 'je Wechselrichter-Eingang, noch nicht zugeordnet' : 'am Dach gemessen, vor den Wechselrichtern'}>
       {!data ? <div class="skeleton" style={{ height: 160 }} /> : !areas.length ? <div class="muted">Keine Eingänge erkannt.</div> : (
         <ul class="roofs">
           {areas.map((a) => (
@@ -291,7 +294,7 @@ function WallboxCard({ live }) {
           {wb.plugged && ctl?.reason && <div class="faint small" style={{ marginTop: 'var(--s3)' }}>{ctl.reason}</div>}
         </>
       ) : (
-        <div class="muted">Wallbox noch nicht eingerichtet.</div>
+        <div class="muted small">Noch nicht eingerichtet. Sobald die Wallbox verbunden ist, stehen hier Ladeleistung und Lademodus.</div>
       )}
     </Card>
   )

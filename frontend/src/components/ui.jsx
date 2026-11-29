@@ -160,3 +160,43 @@ export function DecimalInput({ value, onValue, onCommit, min, max, optional, ...
       onChange={(e) => { const v = parse(e.currentTarget.value); if (bad(v)) setText(show(value)); else if (onCommit) onCommit(v) }} />
   )
 }
+
+const hm = (ts) => new Date(ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+
+/** Says plainly which part of a day Helio did not record, and what that means for the day's figures. */
+const GAP_KEY = 'helio-gaps-dismissed'
+function dismissedGaps() {
+  try { const v = JSON.parse(localStorage.getItem(GAP_KEY) || '[]'); return Array.isArray(v) ? v : [] } catch { return [] }
+}
+
+/** Notice about missing readings. Closing it hides exactly these gaps for good (per browser);
+ * a new, different gap shows the notice again. */
+export function DataGapNotice({ day, today = true, noStart = false }) {
+  const [hidden, setHidden] = useState(dismissedGaps)
+  if (!day) return null
+  const gaps = (day.gaps || []).filter(([a, b]) => b - a >= 900)
+  const parts = []
+  if (day.counting_since && !noStart) parts.push(`von 0:00 bis ${hm(day.counting_since)} Uhr`)
+  for (const [a, b] of gaps) parts.push(`von ${hm(a)} bis ${hm(b)} Uhr`)
+  if (!parts.length) return null
+  // an open gap up to now grows every minute, so it is keyed by its start only
+  // the start of recording moves while today has no rows yet, so only its presence is part of the key
+  const since = day.counting_since && !noStart ? 'start' : ''
+  const sig = `${day.key || ''}|${since}|${gaps.map(([a]) => a).join(',')}`
+  if (hidden.includes(sig)) return null
+  const close = () => {
+    const next = [...hidden.filter((x) => x !== sig), sig].slice(-30)
+    try { localStorage.setItem(GAP_KEY, JSON.stringify(next)) } catch { /* private mode */ }
+    setHidden(next)
+  }
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} und ${parts[parts.length - 1]}` : parts[0]
+  return (
+    <div class="notice small gap-notice">
+      <p>
+        Helio hat {today ? 'heute' : 'an diesem Tag'} {list} keine Messwerte. Erzeugung und Verbrauch {today ? 'sind' : 'waren'} deshalb zu niedrig,
+        Autarkie und Eigenverbrauch gelten nur für die aufgezeichnete Zeit.
+      </p>
+      <button class="notice-close" onClick={close} aria-label="Hinweis schließen" title="Schließen">×</button>
+    </div>
+  )
+}

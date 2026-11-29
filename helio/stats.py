@@ -78,7 +78,29 @@ class Stats:
         if first is None:
             extra = self._extra()
             return int(time.time()) if extra and extra[0] == day else None
-        return first if first - start > 15 * 60 else None
+        return first if first - start >= 15 * 60 else None
+
+    def gaps(self, day: str) -> list[list[int]]:
+        """Stretches of a day without five-minute rows (15 minutes or more), as
+        [start, end] in epoch seconds; today's open end counts up to now."""
+        start, end = day_bounds(day, self.zone)
+        daily = self.db.one("SELECT source FROM daily WHERE day=?", (day,))
+        if daily and daily["source"] in ("import", "import_month"):
+            return []  # the day's totals come from an import, nothing is missing
+        rows = self.db.query("SELECT ts FROM samples WHERE ts >= ? AND ts < ? ORDER BY ts", (start, end))
+        out: list[list[int]] = []
+        prev = None
+        for r in rows:
+            if prev is not None and r["ts"] - (prev + 300) >= 900:
+                out.append([prev + 300, r["ts"]])
+            prev = r["ts"]
+        now = int(time.time())
+        if prev is not None and start <= now < end and now - (prev + 300) >= 900:
+            out.append([prev + 300, now])
+        elif prev is not None and now >= end and end - (prev + 300) >= 900:
+            # a past day whose recording stopped before midnight
+            out.append([prev + 300, end])
+        return out
 
     # --- euro ---------------------------------------------------------------------------
     def _prices(self, start: int, end: int) -> tuple[list[int], list[float]]:
@@ -177,6 +199,7 @@ class Stats:
             "source": (daily or {}).get("source"),
             "counting_since": self.counting_since(day),
             "estimate_incomplete": any(p["source"] == "estimate" for p in points) and incomplete_estimate(self.db, start, end),
+            "gaps": self.gaps(day),
         }
 
     def _inverter_totals(self, where: str, params: tuple) -> dict[str, float]:

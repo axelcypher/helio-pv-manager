@@ -78,13 +78,13 @@ function tooltipLines(items, fmt) {
 }
 
 /** Day chart in the style of the Sunny Portal: PV area, consumption line, battery and grid, SoC. */
-export function dayOption(day, { compact = false } = {}) {
+export function dayOption(day, { compact = false, simple = false } = {}) {
   const o = baseOption()
   const t = o._theme
   const pts = day?.points || []
   const x = (p) => p.ts * 1000
   const hasEv = pts.some((p) => (p.ev_w || 0) > 50)
-  const series = [
+  let series = [
     { name: 'Erzeugung', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.35 }, lineStyle: { width: 1.5 }, color: COLORS.pv, data: gapped(pts, (p) => kw(p.pv_w)) },
     { name: 'Verbrauch', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 2 }, color: t.load, data: gapped(pts, (p) => kw(p.load_w)) },
     { name: 'Netzbezug', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.18 }, lineStyle: { width: 1 }, color: COLORS.import, data: gapped(pts, (p) => kw(p.import_w)) },
@@ -92,14 +92,18 @@ export function dayOption(day, { compact = false } = {}) {
     { name: 'Batterie laden', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.charge, data: gapped(pts, (p) => kw(p.bat_charge_w || 0)) },
     { name: 'Batterie entladen', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.15 }, lineStyle: { width: 1.5 }, color: COLORS.discharge, data: gapped(pts, (p) => kw(p.bat_discharge_w || 0)) },
     ...(hasEv ? [{ name: 'Auto', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.ev, data: gapped(pts, (p) => kw(p.ev_w)) }] : []),
-    { name: 'Ladezustand', type: 'line', yAxisIndex: 1, smooth: 0.3, showSymbol: false, lineStyle: { width: 2, type: 'dashed' }, color: t.soc, data: gapped(pts, (p) => p.soc) },
+    { name: 'Ladezustand', type: 'line', yAxisIndex: 1, smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5, type: 'dotted' }, color: t.soc, data: gapped(pts, (p) => p.soc) },
   ]
+  // overview: only what the family reads at a glance; the history page shows every flow
+  if (simple) series = series.filter((s) => ['Erzeugung', 'Verbrauch', 'Netzbezug', 'Ladezustand'].includes(s.name))
   // estimated stretches: a quiet band behind the lines, named in the tooltip
   const estimated = estimatedRanges(pts)
   const isEstimated = (ms) => inRanges(estimated, ms)
   const names = series.map((s) => s.name)
   const drawn = splitEstimated(series, estimated)
   if (estimated.length) drawn[0].markArea = estimatedArea(estimated, t, compact)
+  const gaps = (day?.gaps || []).filter(([a, b]) => b - a >= 900)
+  if (gaps.length) drawn[drawn.length - 1] = { ...drawn[drawn.length - 1], markArea: { silent: true, itemStyle: { color: t.grid, opacity: 1 }, label: { show: true, position: 'insideTop', color: t.text, fontSize: 11, formatter: 'keine Daten' }, data: gaps.map(([a, b]) => [{ xAxis: a * 1000 }, { xAxis: b * 1000 }]) } }
   const start = day?.key ? new Date(day.key + 'T00:00:00').getTime() : undefined
   return {
     ...o,

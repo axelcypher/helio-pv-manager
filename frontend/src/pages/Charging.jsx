@@ -48,26 +48,26 @@ export function Charging({ live }) {
           <div class={`state-pill big ${wb?.charging ? 'charging' : wb?.plugged ? 'plugged' : ''}`}>{wb ? wb.state_text : 'Noch nicht eingerichtet'}</div>
           <div class="muted">{ctl?.reason}</div>
         </div>
-        <div class="stat-grid wide">
+        {locked && <Notice>{lockText} Helio zeigt nur an, die Wallbox lädt wie bisher von selbst.</Notice>}
+        {!locked && <div class="stat-grid wide">
           <Stat big label="Ladeleistung" value={power(wb?.power_w)} sub={wb ? `${wb.current_a.map((a) => num(a, 1)).join(' / ')} A` : ''} />
           <Stat big label="Diese Sitzung" value={kwh(wb?.session_wh)} sub={data?.session ? `${num(data.session.energy_wh ? ((data.session.pv_wh + data.session.bat_wh) / data.session.energy_wh) * 100 : 0)} % aus PV/Batterie` : ''} />
           <Stat big label="Vorgabe" value={ctl?.phase === 'test' ? 'Test läuft' : ctl?.target_a != null ? (ctl.target_a >= 6 ? `${num(ctl.target_a)} A` : 'Pause') : '–'} sub={wb ? `Wallbox nutzt ${num(wb.current_limit_a, 1)} A` : ''} />
-          <Stat big label="Verfügbar fürs Auto" value={power(ctl?.available_w)} sub={`Start ab ${power(s.min_a * perAmp)}`} />
-        </div>
+          <Stat big label="Verfügbar fürs Auto" value={power(Math.max(0, ctl?.available_w ?? 0))} sub={`Start ab ${power(s.min_a * perAmp)}`} />
+        </div>}
         {ctl?.fallback_detected && <Notice kind="warn">Die Wallbox lädt gerade nach ihrer eigenen Einstellung (Rückfallbetrieb) und folgt der App nicht. Das ist sicher: das Auto lädt wie ohne Helio.</Notice>}
         {ctl?.storage_hold && !ctl?.storage_error && <Notice>Die Batterie ist gerade gesperrt, damit sie nicht ins Auto entlädt.</Notice>}
         {ctl?.storage_error && <Notice kind="warn">{ctl.storage_error}. Die App versucht es weiter.</Notice>}
-        {locked && <Notice>{lockText} Helio zeigt nur an, die Wallbox lädt wie bisher.</Notice>}
         {data?.control_enabled && !s.fallback_verified && (
           <Notice kind="warn">Sicherheitsmodus: Solange nicht geprüft ist, dass die Wallbox ohne Helio von selbst weiterlädt, pausiert die App das Auto nie, sondern lädt mindestens langsam. „Aus“ ist bis dahin gesperrt. Prüfen unter „Für Fachleute → Tests an der Wallbox → Rückfallverhalten testen“.</Notice>
         )}
       </Card>
 
-      <Card title="Lademodus" class="span-2" subtitle={locked ? 'gesperrt, solange nichts zu steuern ist' : undefined}>
+      <Card title="Lademodus" class="span-2" subtitle={locked ? `Voreingestellt: ${MODE_INFO[s.mode]?.title || s.mode}. Wirkt erst, wenn die Wallbox eingerichtet ist.` : undefined}>
         <fieldset class="plain" disabled={locked}>
         <div class="modes">
           {Object.entries(MODE_INFO).map(([key, m]) => (
-            <button type="button" class={`mode ${s.mode === key ? 'active' : ''} mode-${key}`} disabled={key === 'off' && !s.fallback_verified && s.mode !== 'off'}
+            <button type="button" class={`mode ${s.mode === key ? (locked ? 'preset' : 'active') : ''} mode-${key}`} disabled={key === 'off' && !s.fallback_verified && s.mode !== 'off'}
               title={key === 'off' && !s.fallback_verified ? 'Erst nach bestandenem Rückfalltest' : undefined} aria-pressed={s.mode === key} onClick={() => save({ mode: key })}>
               <span class="mode-title">{m.title}</span>
               <span class="mode-text">{m.text}</span>
@@ -111,7 +111,7 @@ export function Charging({ live }) {
 
       <Card title="Ladestrom">
         <fieldset class="plain" disabled={locked}>
-        <div class="muted small">{num(s.min_a)} A × {s.phases} Phase{s.phases > 1 ? 'n' : ''} = {power(s.min_a * perAmp)} Mindestleistung, höchstens {power(s.max_a * perAmp)}.</div>
+        <div class="muted small">Das Auto lädt mit mindestens {power(s.min_a * perAmp)} und höchstens {power(s.max_a * perAmp)}.</div>
         <details class="expert">
         <summary>Für Fachleute</summary>
         <div class="form-grid">

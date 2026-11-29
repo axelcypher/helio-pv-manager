@@ -120,7 +120,7 @@ def check_roofs(roofs: Any, device_ids: set[str] | None = None) -> None:
     ids: set[str] = set()
     used: set[str] = set()
     for roof in roofs:
-        if not isinstance(roof, dict) or set(roof) - {"id", "name", "inputs", "kwp", "orientation"}:
+        if not isinstance(roof, dict) or set(roof) - {"id", "name", "inputs", "kwp", "orientation", "building"}:
             raise Invalid("Jede Dachfläche braucht id, name und inputs")
         if not isinstance(roof.get("id"), str) or not _ID.match(roof["id"]) or roof["id"] in ids:
             raise Invalid("Jede Dachfläche braucht eine eindeutige ID (a-z, 0-9, _ -)")
@@ -143,6 +143,32 @@ def check_roofs(roofs: Any, device_ids: set[str] | None = None) -> None:
             raise Invalid(f"{name}: kWp 0 bis 100")
         if "orientation" in roof and roof["orientation"] not in (None, "", "Ost", "Südost", "Süd", "Südwest", "West", "Nord"):
             raise Invalid(f"{name}: unbekannte Ausrichtung")
+        if roof.get("building") is not None and (not isinstance(roof["building"], str) or not _ID.match(roof["building"])):
+            raise Invalid(f"{name}: Gebäude-ID (a-z, 0-9, _ -)")
+
+
+TILES = ("modul", "haupthaus", "gartenhaus", "schuppen")
+
+
+def check_flow(flow: Any) -> None:
+    if not isinstance(flow, dict) or set(flow) - {"view", "buildings"}:
+        raise Invalid("Energiefluss: view und buildings erwartet")
+    if "view" in flow and flow["view"] not in ("icons", "house"):
+        raise Invalid("Energiefluss: Ansicht icons oder house")
+    buildings = flow.get("buildings", [])
+    if not isinstance(buildings, list) or len(buildings) > 4:
+        raise Invalid("Höchstens 4 Gebäude")
+    ids: set[str] = set()
+    for b in buildings:
+        if not isinstance(b, dict) or set(b) - {"id", "name", "tile"}:
+            raise Invalid("Jedes Gebäude braucht id, name und tile")
+        if not isinstance(b.get("id"), str) or not _ID.match(b["id"]) or b["id"] in ids:
+            raise Invalid("Jedes Gebäude braucht eine eindeutige ID (a-z, 0-9, _ -)")
+        ids.add(b["id"])
+        if not isinstance(b.get("name"), str) or not b["name"].strip() or len(b["name"]) > 40:
+            raise Invalid(f"{b['id']}: Name (1 bis 40 Zeichen)")
+        if b.get("tile") not in TILES:
+            raise Invalid(f"{b['name']}: unbekannte Kachel")
 
 
 def check_setting(key: str, value: Any, defaults: dict[str, Any], device_ids: set[str] | None = None) -> None:
@@ -151,6 +177,9 @@ def check_setting(key: str, value: Any, defaults: dict[str, Any], device_ids: se
         return
     if key == "roofs":
         check_roofs(value, device_ids)
+        return
+    if key == "flow":
+        check_flow(value)
         return
     check_shape(value, defaults[key], key)
     if key == "tariff":

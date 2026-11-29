@@ -2,7 +2,7 @@ import { useMemo, useState } from 'preact/hooks'
 import { useApi } from '../api'
 import { Chart, COLORS } from '../components/Chart'
 import { dayOption, estimatedRanges, nextMidnight, periodOption, inverterDayOption, inverterPeriodOption, roofSeries } from '../components/options'
-import { Card, Stat, Ring, Empty } from '../components/ui'
+import { Card, Stat, Ring, Empty, DataGapNotice } from '../components/ui'
 import { usePeriod, PeriodNav } from '../components/Period'
 import { kwh, energy, power, num, eur, todayIso } from '../format'
 
@@ -44,9 +44,10 @@ export function History({ live, params }) {
       {error && <div class="notice error">{error}</div>}
       {period === 'day' && data?.counting_since && <p class="notice small">Helio hat an diesem Tag erst ab {new Date(data.counting_since * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr mitgezählt. Frühere Werte lassen sich aus dem Sunny Portal importieren (Einstellungen → Import).</p>}
       {estimated.length > 0 && <p class="notice small">{(() => { const r = rangeText(estimated, data.key); return r[0].toUpperCase() + r.slice(1) })()} war Helio nicht mit den Geräten verbunden. Die Werte für {estimated.length > 1 ? 'diese Zeiten' : 'diese Zeit'} sind aus den Zählerständen geschätzt{data.estimate_incomplete ? '. Weil nicht alle Werte der Wechselrichter vorlagen, sind Erzeugung und Verbrauch zu niedrig.' : ': Die Summen stimmen, nur der Verlauf ist angenähert.'} Ein Import aus dem Sunny Portal (Einstellungen → Import) ersetzt die geschätzten Werte.</p>}
+      {period === 'day' && data?.period === 'day' && <DataGapNotice day={data} today={day === todayIso()} noStart />}
 
       <div class="stat-grid wide">
-        <Stat label="Erzeugung" color={COLORS.pv} value={energy(t.pv_wh)} sub={data?.peak_w ? `Spitze ${power(data.peak_w)}` : ''} />
+        <Stat label="Erzeugung" color={COLORS.pv} value={energy(t.pv_wh)} sub={data?.peak_w ? `höchster Momentwert ${power(data.peak_w)}` : ''} />
         <Stat label="Verbrauch" color="var(--load)" value={energy(t.load_wh)} sub={t.ev_wh ? `davon Auto ${energy(t.ev_wh)}` : ''} />
         <Stat label="Netzbezug" color={COLORS.import} value={energy(t.import_wh)} />
         <Stat label="Einspeisung" color={COLORS.export} value={energy(t.export_wh)} />
@@ -82,11 +83,11 @@ export function History({ live, params }) {
         </Card>
       </div>
 
-      <Card title="Dachflächen" href="#/einstellungen?s=daecher" subtitle={roofs && !roofs.configured ? 'noch nicht eingerichtet: je Wechselrichter-Eingang' : undefined}>
+      <Card title="Dachflächen" href="#/einstellungen?s=daecher" subtitle={`Am Dach gemessen, vor den Wechselrichtern: etwa 5 % mehr als die Erzeugung${roofs && !roofs.configured ? '. Noch je Wechselrichter-Eingang, nicht nach Dach' : ''}`}>
         {data && !hasPv ? <Empty>In diesem Zeitraum noch keine Erzeugung.</Empty> : roofData && Object.keys(roofData.inverters).length ? <Chart option={roof} height={260} /> : <Empty>Für diesen Zeitraum liegen keine Werte je Dachfläche vor.</Empty>}
       </Card>
 
-      <Card title="Wechselrichter" subtitle={Object.entries(data?.inverter_totals || {}).map(([id, wh]) => `${names[id] || id}: ${kwh(wh)}`).join(' · ')}>
+      <Card title="Wechselrichter" subtitle={Object.keys(data?.inverter_totals || {}).length ? `${Object.entries(data.inverter_totals).map(([id, wh]) => `${names[id] || id}: ${kwh(wh)}`).join(' · ')}. Jeder Wert ist einzeln gerundet.` : undefined}>
         {data && !hasPv ? <Empty>In diesem Zeitraum noch keine Erzeugung.</Empty> : data && Object.keys(data.inverters || {}).length ? <Chart option={inv} height={260} /> : <Empty>Keine Wechselrichter-Daten für diesen Zeitraum.</Empty>}
       </Card>
 

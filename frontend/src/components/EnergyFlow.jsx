@@ -11,6 +11,8 @@ const NODES = {
   ev: { x: 416, y: 150, label: 'Auto', color: 'var(--c-ev)', side: 'below' },
 }
 const HALF = { home: 32, pv: 26, bat: 26, grid: 26, ev: 26 }
+// each source enters the house on its own lane, so no two lines share a stretch
+const LANE = { pv: -14, bat: 0, grid: 14, ev: 0 }
 
 function Icon({ kind }) {
   const p = { fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
@@ -28,16 +30,31 @@ function Icon({ kind }) {
   }
 }
 
+/** Round, half-transparent particles: size and speed grow with the power (power 0.75, capped at
+ * 8 kW, so small flows stay visible and large ones do not run away); `cap` limits the dot size,
+ * so dots on neighbouring lines never touch. */
+export function particles(watts, scale = 1, cap = Infinity) {
+  const k = Math.pow(Math.min(Math.max(watts, 0), 8000) / 8000, 0.75)
+  const size = Math.min((2.5 + 10 * k) * scale, cap)
+  const gap = size * 3.2 + 8 * scale
+  const speed = (14 + 110 * k) * scale // viewBox units per second
+  return {
+    size, gap, speed,
+    style: (color) => ({ stroke: color, strokeWidth: size, strokeDasharray: `0 ${gap}`, '--dash-gap': gap, animationDuration: `${(gap / speed).toFixed(2)}s` }),
+  }
+}
+
 function Flow({ from, to, watts, color, max }) {
   const a = NODES[from], b = NODES[to]
   const active = watts > 15
-  const speed = active ? Math.max(0.6, 3.2 - (watts / max) * 2.6) : 0
-  const width = active ? 2 + Math.min(5, (watts / max) * 5) : 1.5
+  const p = particles(watts)
   // right angles only: out horizontally, one vertical run at the middle, in horizontally,
   // with small rounded elbows (no diagonal or curved runs)
   const [l, r] = a.x <= b.x ? [[from, a], [to, b]] : [[to, b], [from, a]]
   const x1 = l[1].x + HALF[l[0]], x2 = r[1].x - HALF[r[0]], mid = Math.round((x1 + x2) / 2)
-  const y1 = l[1].y, y2 = r[1].y
+  const other = from === 'home' ? to : from
+  const y1 = l[0] === 'home' ? l[1].y + LANE[other] : l[1].y
+  const y2 = r[0] === 'home' ? r[1].y + LANE[other] : r[1].y
   const ortho = (xa, ya, xb, yb) => {
     if (ya === yb) return `M${xa},${ya} H${xb}`
     const rad = 10, dir = yb > ya ? 1 : -1, sx = xb > xa ? 1 : -1
@@ -46,11 +63,18 @@ function Flow({ from, to, watts, color, max }) {
   const ends = ortho(x1, y1, x2, y2)
   // the dash runs along the path; for flows towards the left the path is drawn backwards
   const d = a.x <= b.x ? ends : ortho(x2, y2, x1, y1)
+  // arrow head where the energy arrives (every path ends in a horizontal run)
+  const toRight = a.x <= b.x
+  const tx = toRight ? x2 : x1, ty = toRight ? y2 : y1, dir = toRight ? 1 : -1
+  const head = `M${tx},${ty} l${-dir * 9},-6 v12 z`
   return (
     <g>
-      <path d={ends} class="flow-track" />
+      <path d={ends} class={active ? "flow-track on" : "flow-track"} style={active ? { stroke: color } : undefined} />
       {active && (
-        <path d={d} class="flow-dash" style={{ stroke: color, strokeWidth: width, animationDuration: `${speed}s` }} />
+        <>
+          <path d={d} class="flow-dash" style={p.style(color)} />
+          <path d={head} class="flow-arrow" style={{ fill: color }} />
+        </>
       )}
     </g>
   )
@@ -112,8 +136,8 @@ export function EnergyFlow({ live }) {
             <g style={{ color: n.color }} transform={`scale(${key === 'home' ? 1.25 : 1.1})`}><Icon kind={key} /></g>
             <g class={left ? 'node-text end' : 'node-text'}>
               <text x={tx} y={ty} class="node-value">{v}{u && <tspan class="unit" dx="3">{u}</tspan>}</text>
-              <text x={tx} y={ty + 17} class="node-label">{n.label}</text>
-              <text x={tx} y={ty + 33} class="node-sub">{subText(key)}</text>
+              <text x={tx} y={ty} dy="1.15em" class="node-label">{n.label}</text>
+              <text x={tx} y={ty} dy="2.25em" class="node-sub">{subText(key)}</text>
             </g>
           </g>
         )

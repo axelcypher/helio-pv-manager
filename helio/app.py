@@ -491,5 +491,5 @@ def roof_overview(engine, settings) -> dict:
         if not a.get("orientation"):
             seen = {m["suggestion"] for m in members if m["suggestion"]}
             a["suggestion"] = seen.pop() if len(seen) == 1 else None
-    return {"inputs": inputs, "areas": areas, "configured": bool(configured)}
+    return {"inputs": inputs, "areas": areas, "configured": bool(configured), "flow": settings.get("flow")}
 

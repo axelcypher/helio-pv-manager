@@ -27,7 +27,7 @@ export function SettingsPage({ live, params }) {
       <div class="toolbar scroll-x"><Segmented value={section} onChange={setSection} options={SECTIONS} /></div>
       {msg && <Notice kind={msg.kind === 'ok' ? 'ok' : 'error'}>{msg.text}</Notice>}
       {section === 'geraete' && <Devices devices={s.devices} meta={data.meta} live={live} save={save} />}
-      {section === 'daecher' && <Roofs roofs={s.roofs || []} save={save} />}
+      {section === 'daecher' && <><FlowView flow={s.flow} save={save} /><Roofs roofs={s.roofs || []} buildings={Array.isArray(s.flow?.buildings) ? s.flow.buildings : []} save={save} /></>}
       {section === 'tarif' && <Tariff tariff={s.tariff} save={save} meta={data.meta} />}
       {section === 'benachrichtigungen' && <Notifications conf={s.notifications} meta={data.meta} save={save} />}
       {section === 'import' && <Import />}
@@ -54,7 +54,7 @@ function fmtInput(i) {
 }
 
 /** Named roof areas: which inverter inputs feed which roof. */
-function Roofs({ roofs, save }) {
+function Roofs({ roofs, buildings, save }) {
   const [ov] = useApi('/api/roofs', [], 15000)
   const [rows, setRows] = useState(roofs)
   useEffect(() => setRows(roofs), [roofs])
@@ -115,6 +115,12 @@ function Roofs({ roofs, save }) {
                 </select>
               </Field>
               <Field label="Leistung (kWp)" hint="optional"><DecimalInput optional min={0} max={100} value={r.kwp} onValue={(v) => upd(idx, { kwp: v })} /></Field>
+              <Field label="Gebäude" hint="für die Hausansicht">
+                <select value={r.building || ''} onChange={(e) => upd(idx, { building: e.currentTarget.value })}>
+                  <option value="">keinem Gebäude</option>
+                  {buildings.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                </select>
+              </Field>
             </div>
             <div class="input-picks" role="group" aria-label={`Eingänge für ${r.name}`}>
               {inputs.map((i) => {
@@ -135,10 +141,61 @@ function Roofs({ roofs, save }) {
         ))}
         <div class="btn-row">
           <button class="btn" onClick={add} disabled={rows.length >= 12}>Dachfläche hinzufügen</button>
-          <button class="btn primary" onClick={() => save('roofs', rows.map((r) => ({ ...r, name: r.name.trim(), kwp: r.kwp || null, orientation: r.orientation || null })))}>Dachflächen speichern</button>
+          <button class="btn primary" onClick={() => save('roofs', rows.map((r) => ({ ...r, name: r.name.trim(), kwp: r.kwp || null, orientation: r.orientation || null, building: r.building || null })))}>Dachflächen speichern</button>
         </div>
       </Card>
     </>
+  )
+}
+
+const TILES = [['modul', 'PV-Modul'], ['haupthaus', 'Haupthaus'], ['gartenhaus', 'Gartenhaus'], ['schuppen', 'Schuppen']]
+const TILE_KINDS = TILES.map(([k]) => k)
+const VIEWS = [['icons', 'Symbole'], ['house', 'Hausansicht']]
+
+/** How the energy flow on the overview looks, and which buildings the house view shows. */
+function FlowView({ flow, save }) {
+  const norm = (x) => ({ view: x?.view === 'house' ? 'house' : 'icons', buildings: Array.isArray(x?.buildings) ? x.buildings.filter((b, i, all) => b && typeof b.id === 'string' && all.findIndex((o) => o?.id === b.id) === i).map((b) => ({ ...b, name: typeof b.name === 'string' ? b.name : '' })) : [] })
+  const [f, setF] = useState(() => norm(flow))
+  useEffect(() => setF(norm(flow)), [flow])
+  const upd = (idx, patch) => setF((x) => ({ ...x, buildings: x.buildings.map((b, j) => (j === idx ? { ...b, ...patch } : b)) }))
+  const move = (idx, d) => setF((x) => { const bs = [...x.buildings]; [bs[idx + d], bs[idx]] = [bs[idx], bs[idx + d]]; return { ...x, buildings: bs } })
+  const add = () => setF((x) => {
+    // a fresh id, so roof areas of a removed building never attach to the new one
+    const name = `Gebäude ${x.buildings.length + 1}`
+    return { ...x, buildings: [...x.buildings, { id: slug(`g-${Date.now().toString(36)}`, new Set(x.buildings.map((b) => b.id))), name, tile: 'modul' }] }
+  })
+  return (
+    <Card title="Energiefluss" subtitle="Die Symbolansicht zeigt die Anlage als Ganzes. Die Hausansicht zeigt jedes Gebäude als eigene Kachel, mit einer Leitung je Dachfläche.">
+      <Field label="Ansicht auf der Übersicht"><div class="fit"><Segmented value={f.view} onChange={(v) => setF((x) => ({ ...x, view: v }))} options={VIEWS} /></div></Field>
+      {f.view === 'house' && (
+        <>
+          <p class="muted small">Bis zu 4 Gebäude mit Photovoltaik, von links nach rechts. Welche Dachfläche zu welchem Gebäude gehört, stellst du unten bei den Dachflächen ein. Dachflächen eines entfernten Gebäudes erscheinen als „Weitere Flächen“.</p>
+          {f.buildings.map((b, idx) => (
+            <div class="roof-edit flow-building" key={b.id}>
+              <img src={`tiles/${TILE_KINDS.includes(b.tile) ? b.tile : 'modul'}-light.svg`} class="tile-preview tile-light" alt="" />
+              <img src={`tiles/${TILE_KINDS.includes(b.tile) ? b.tile : 'modul'}-dark.svg`} class="tile-preview tile-dark" alt="" />
+              <div class="form-grid grow">
+                <Field label="Name"><input maxLength={40} value={b.name} onInput={(e) => upd(idx, { name: e.currentTarget.value })} /></Field>
+                <Field label="Kachel">
+                  <select value={b.tile} onChange={(e) => upd(idx, { tile: e.currentTarget.value })}>
+                    {TILES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                </Field>
+              </div>
+              <div class="btn-row">
+                <button class="btn ghost small" disabled={idx === 0} onClick={() => move(idx, -1)} aria-label={`${b.name} weiter nach links`} title="weiter nach links">← links</button>
+                <button class="btn ghost small" disabled={idx === f.buildings.length - 1} onClick={() => move(idx, 1)} aria-label={`${b.name} weiter nach rechts`} title="weiter nach rechts">rechts →</button>
+                <button class="btn danger small" onClick={() => setF((x) => ({ ...x, buildings: x.buildings.filter((_, j) => j !== idx) }))}>Entfernen</button>
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+      <div class="btn-row">
+        {f.view === 'house' && <button class="btn" onClick={add} disabled={f.buildings.length >= 4}>Gebäude hinzufügen</button>}
+        <button class="btn primary" disabled={f.buildings.some((b) => !b.name.trim())} onClick={() => save('flow', { view: f.view, buildings: f.buildings.map((b) => ({ ...b, name: b.name.trim() })) })}>Ansicht speichern</button>
+      </div>
+    </Card>
   )
 }
 

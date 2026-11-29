@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-170.5 -146.8 320.0 231.3" width="320" height="231">
+<defs>
+  <linearGradient id="g0" gradientUnits="userSpaceOnUse" x1="-160.5" y1="-19.9" x2="139.5" y2="-19.9"><stop offset="0" stop-color="#e0f3e8"/><stop offset="1" stop-color="#dfeafb"/></linearGradient>
+  <clipPath id="slab"><polygon points="-10.50,66.68 139.50,-19.92 -10.50,-106.52 -160.50,-19.92"/></clipPath>
+  <filter id="b0" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="1.4"/></filter>
+  <filter id="b1" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.5"/></filter>
+  <filter id="b2" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="3"/></filter>
+</defs>
+<polygon points="-10.50,66.68 -160.50,-19.92 -160.50,-12.12 -10.50,74.48" fill="#aeb6c0"/>
+<polygon points="-10.50,66.68 139.50,-19.92 139.50,-12.12 -10.50,74.48" fill="#9ea7b2"/>
+<polygon points="-10.50,66.68 139.50,-19.92 -10.50,-106.52 -160.50,-19.92" fill="url(#g0)"/>
+<g clip-path="url(#slab)"><polygon points="0.00,-0.00 39.00,-13.51 63.00,-27.37 18.00,-53.35 -21.00,-39.84 -45.00,-25.98" fill="#2c3a2a" fill-opacity="0.195" filter="url(#b0)"/></g>
+<g clip-path="url(#slab)"><polygon points="0.00,-0.00 24.00,-13.86 -21.00,-39.84 -45.00,-25.98" fill="#2c3a2a" fill-opacity="0.378" filter="url(#b0)"/></g>
+<polygon points="0.00,-0.00 -45.00,-25.98 -45.00,-32.91 0.00,-6.93" fill="#2b2f34"/>
+<polygon points="0.00,-0.00 24.00,-13.86 24.00,-20.78 0.00,-6.93" fill="#202327"/>
+<polygon points="0.00,-6.93 -45.00,-32.91 -45.00,-54.56 0.00,-28.58" fill="#f2f4f6"/>
+<polygon points="0.00,-6.93 24.00,-20.78 24.00,-42.44 0.00,-28.58" fill="#d3d8de"/>
+<line x1="0.00" y1="-28.58" x2="-45.00" y2="-54.56" stroke="#b7bec6" stroke-width="0.8" stroke-opacity="1" stroke-linecap="butt"/>
+<polygon points="0.00,-28.58 -45.00,-54.56 -45.00,-76.21 0.00,-50.23" fill="#eef1f4"/>
+<polygon points="0.00,-28.58 24.00,-42.44 24.00,-64.09 0.00,-50.23" fill="#cfd5db"/>
+<line x1="0.00" y1="-50.23" x2="-45.00" y2="-76.21" stroke="#b7bec6" stroke-width="0.8" stroke-opacity="1" stroke-linecap="butt"/>
+<polygon points="0.00,-50.23 -45.00,-76.21 -45.00,-97.86 0.00,-71.88" fill="#eaedf1"/>
+<polygon points="0.00,-50.23 24.00,-64.09 24.00,-85.74 0.00,-71.88" fill="#cbd1d8"/>
+<line x1="0.00" y1="-71.88" x2="-45.00" y2="-97.86" stroke="#b7bec6" stroke-width="0.8" stroke-opacity="1" stroke-linecap="butt"/>
+<polygon points="0.00,-71.88 -45.00,-97.86 -45.00,-122.98 0.00,-96.99" fill="#33373d"/>
+<polygon points="0.00,-71.88 24.00,-85.74 24.00,-110.85 0.00,-96.99" fill="#26292e"/>
+<polygon points="0.00,-96.99 24.00,-110.85 -21.00,-136.83 -45.00,-122.98" fill="#3d4148"/>
+<polygon points="-7.50,-86.60 -37.50,-103.92 -37.50,-107.39 -7.50,-90.07" fill="#9aa3ad"/>
+<polygon points="-33.00,-107.39 -37.50,-109.99 -37.50,-113.45 -33.00,-110.85" fill="#3fe07f"/>
+<polygon points="-23.25,-67.12 -20.25,-56.72 -22.50,-58.02 -21.00,-50.23 -24.75,-61.92 -22.50,-60.62" fill="#3fa7e0"/>
+</svg>

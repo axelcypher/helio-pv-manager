@@ -13,7 +13,7 @@ export const COLORS = {
   import: '#e8596e',
   export: '#3cc491',
   charge: '#3fa7e0',
-  discharge: '#3b62d6',
+  discharge: '#2fb8a6',
   soc: '#9a9a9a',
   ev: '#a084ee',
   price: '#e98f4f',

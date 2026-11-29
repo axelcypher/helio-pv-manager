@@ -60,6 +60,14 @@ def defaults(config: Config) -> dict[str, Any]:
         # named roof areas, each a list of PV inputs ("<device>:A" / "<device>:B"); empty =
         # one area per input until the owner groups them (the app suggests the orientation)
         "roofs": [],
+        # energy flow on the overview: "icons" (default symbols) or "house" (isometric tiles);
+        # each building carries one tile, roofs point at a building by its id
+        "flow": {
+            "view": "icons",
+            "buildings": [
+                {"id": "haus", "name": "Haus", "tile": "modul"},
+            ],
+        },
         "devices": simulated_devices(config.simulator_host, config.simulator_port) if config.simulation else real_devices(),
         # grid import/export: first device with grid values, in this order: inverters with
         # grid_meter (relayed SHM values), sma_energy_meter (Speedwire), storage inverter

@@ -63,7 +63,7 @@ export function Finance({ params }) {
         <Stat big label="Auto laden" value={eur(f?.ev_cost_eur)} sub={`${kwh(data?.totals?.ev_wh)} · Netzstrom + entgangene Vergütung`} color={COLORS.ev} />
         {f?.base_cost_eur > 0 && <Stat big label="Grundpreis" value={eur(f.base_cost_eur)} sub="anteilig für den Zeitraum" />}
       </div>
-      {bars && <Card title="Verlauf"><Chart option={bars} height={300} /></Card>}
+      {bars && <Card title="Verlauf" subtitle={(data?.buckets || []).filter((b) => b.finance || b.pv_wh).length <= 1 ? 'Helio zeichnet erst seit kurzem auf; ältere Tage lassen sich aus dem Sunny Portal importieren (Einstellungen → Import).' : undefined}><Chart option={bars} height={300} /></Card>}
       {p.period === 'day' && (
         <Card title="Börsenstrompreis" subtitle="Day-Ahead DE-LU, energy-charts.info (ohne Steuern und Abgaben)">
           {prices ? <Chart option={prices} height={220} /> : <div class="muted">Für diesen Tag liegen keine Börsenpreise vor{settings?.meta?.price_status?.error ? ` (Abruf fehlgeschlagen: ${settings.meta.price_status.error})` : ''}.</div>}

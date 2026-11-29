@@ -112,3 +112,45 @@ def test_roofs_api_roundtrip(tmp_path):
         assert c.put("/api/settings/roofs", json=[{"id": "x", "name": "X", "inputs": ["nope:A"]}]).status_code == 400
         r = c.get("/api/roofs").json()
         assert r["configured"] is True and r["areas"][0]["name"] == "Dach Ost"
+
+
+def test_flow_view_and_buildings_roundtrip(tmp_path):
+    with make(tmp_path) as c:
+        assert c.get("/api/settings").json()["settings"]["flow"]["view"] == "icons"
+        flow = {"view": "house", "buildings": [{"id": "gh", "name": "Anbau", "tile": "gartenhaus"}, {"id": "hh", "name": "Haupthaus", "tile": "modul"}]}
+        assert c.put("/api/settings/flow", json=flow).status_code == 200
+        assert c.get("/api/settings").json()["settings"]["flow"] == flow
+        roofs = [{"id": "w", "name": "West", "inputs": ["sb30:A"], "building": "gh"}]
+        assert c.put("/api/settings/roofs", json=roofs).status_code == 200
+        r = c.get("/api/roofs").json()
+        assert r["flow"]["view"] == "house" and r["areas"][0]["building"] == "gh"
+        for bad in ({"view": "3d"}, {"buildings": [{"id": "a", "name": "A", "tile": "burg"}]},
+                    {"buildings": [{"id": "a", "name": "A", "tile": "modul"}] * 2},
+                    {"buildings": [{"id": f"b{i}", "name": "B", "tile": "modul"} for i in range(5)]}):
+            assert c.put("/api/settings/flow", json=bad).status_code == 400
+        assert c.put("/api/settings/roofs", json=[{**roofs[0], "building": "<b>"}]).status_code == 400
+
+
+@pytest.mark.parametrize("bad", [
+    {"buildings": [{"id": "a", "name": "", "tile": "modul"}]},
+    {"buildings": [{"id": "a", "name": "x" * 41, "tile": "modul"}]},
+    {"buildings": ["a"]},
+    {"buildings": [{"id": "a", "name": "A", "tile": "modul", "color": "red"}]},
+    {"buildings": [{"id": 5, "name": "A", "tile": "modul"}]},
+    {"buildings": "a"},
+    {"theme": "x"},
+])
+def test_check_flow_rejects(bad):
+    from helio.validation import check_flow
+    with pytest.raises(Invalid):
+        check_flow(bad)
+
+
+def test_gaps_past_day_reports_end_of_recording():
+    db = Database(":memory:")
+    st = Stats(db, TZ, lambda: {})
+    start = int(datetime(2026, 11, 2, tzinfo=TZ).timestamp())
+    for ts in range(start, start + 10 * 3600, 300):
+        db.execute("INSERT INTO samples (ts) VALUES (?)", (ts,))
+    gaps = st.gaps("2026-11-02")
+    assert gaps and gaps[-1][1] == start + 24 * 3600
