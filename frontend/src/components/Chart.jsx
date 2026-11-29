@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'preact/hooks'
 import * as echarts from 'echarts/core'
 import { LineChart, BarChart, PieChart } from 'echarts/charts'
-import { GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, MarkLineComponent } from 'echarts/components'
+import { GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, MarkLineComponent, MarkAreaComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
-echarts.use([LineChart, BarChart, PieChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, MarkLineComponent, CanvasRenderer])
+echarts.use([LineChart, BarChart, PieChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, MarkLineComponent, MarkAreaComponent, CanvasRenderer])
 
 // energy colours of the design system (style.css), for canvas charts
 export const COLORS = {
@@ -32,6 +32,8 @@ function themeVars() {
     brand: s.getPropertyValue('--brand').trim() || '#4a95e0',
     pv: s.getPropertyValue('--c-pv').trim() || COLORS.pv,
     surface3: s.getPropertyValue('--surface-3').trim() || '#262c37',
+    estimate: s.getPropertyValue('--estimate-band').trim() || 'rgba(128,128,128,0.14)',
+    estimateLine: s.getPropertyValue('--line-strong').trim() || 'rgba(128,128,128,0.3)',
   }
 }
 

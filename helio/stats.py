@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from .db import ENERGY_FIELDS, Database
 
+from .gaps import incomplete_estimate
 from .prices import household_ct
 from .timeutil import BUCKET, day_bounds
 
@@ -175,6 +176,7 @@ class Stats:
             "prices": [[t, p] for t, p in zip(stamps, prices) if start <= t < end],
             "source": (daily or {}).get("source"),
             "counting_since": self.counting_since(day),
+            "estimate_incomplete": any(p["source"] == "estimate" for p in points) and incomplete_estimate(self.db, start, end),
         }
 
     def _inverter_totals(self, where: str, params: tuple) -> dict[str, float]:

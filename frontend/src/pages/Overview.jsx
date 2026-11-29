@@ -2,9 +2,12 @@ import { useMemo } from 'preact/hooks'
 import { useApi } from '../api'
 import { EnergyFlow } from '../components/EnergyFlow'
 import { Chart, COLORS, themeVars } from '../components/Chart'
-import { dayOption } from '../components/options'
+import { dayOption, estimatedRanges } from '../components/options'
+import { rangeText } from './History'
+
 import { Card, Kpi, Tile, Num, SplitBar } from '../components/ui'
 import { power, kwh, energy, num, ago, eur, pct } from '../format'
+
 
 const MODE_SHORT = { off: 'Aus', pv: 'Nur Sonne', minpv: 'Sonne + Netz', now: 'Schnell' }
 const PRICE_KIND = { exchange: 'Börsenpreis + Aufschläge', fixed: 'eigener Tarif', fallback: 'Ersatzpreis, noch kein Börsenpreis' }
@@ -71,6 +74,7 @@ export function Overview({ live, site }) {
 
       <Card title="Tagesverlauf" class="c-12" href="#/verlauf">
         <div class="chart-fill">{option ? <Chart option={option} height="100%" /> : <div class="skeleton" style={{ flex: 1 }} />}</div>
+        {estimatedRanges(day?.points).length > 0 && <div class="faint small">{(() => { const r = rangeText(estimatedRanges(day.points), day.key); return r[0].toUpperCase() + r.slice(1) })()} geschätzt (grau hinterlegt), weil Helio nicht mit den Geräten verbunden war. Details im Verlauf.</div>}
       </Card>
 
       <BatteryCard live={live} site={site} />

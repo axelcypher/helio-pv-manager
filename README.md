@@ -68,6 +68,34 @@ Dateien auf einmal. Erkannt werden das ennexOS-Format „Analyse Pro“ (Spalten
 von Anlage und Home Manager werden nur einmal gezählt) und die klassischen Exporte
 (Tag/Monat/Jahr). Vorschau der erkannten Spalten, dann Import. Eine Datei wird nur einmal
 importiert, überlappende Wochen ersetzen statt zu addieren, gemessene Werte werden nie überschrieben.
+Geschätzte Werte (siehe unten) ersetzt der Import vollständig.
+
+**Aufzeichnungslücken** (`helio/gaps.py`): Fehlt mindestens ein ganzes Fünf-Minuten-Intervall
+(VPN weg, Neustart, Absturz), füllt Helio die Lücke nach dem Wiederverbinden aus den Gerätezählern.
+Netzbezug und Einspeisung sind die Differenzen der Netzzähler (vom Home Manager über die
+Wechselrichter), der Verbrauch ist AC aller Wechselrichter + Bezug − Einspeisung, PV je
+Wechselrichter sein Ertrag, beim Hybrid AC-Ertrag minus Netto-Abgabe der Batterie (Ladezustand ×
+Kapazität). Diese Summen stimmen; der Verlauf folgt dem mittleren Tagesprofil der letzten 14 Tage,
+die Batterie gleicht jedes Intervall aus (ihr Netto über die Lücke ist gemessen, Laden und Entladen
+einzeln sind geschätzt). Die Zeilen haben die Quelle `estimate`, das Tagesdiagramm zeigt sie als
+„geschätzt“, ein Ereignis nennt die Summen. Annahme: der Gesamtertrag des Hybrids (30529) ist seine
+AC-Abgabe inkl. Batterie. Lädt der Hybrid seine Batterie aus dem Netz, zählt das nicht als Verbrauch: nachts
+hat er keine PV, tagsüber höchstens seinen üblichen Anteil neben den Sunny Boys (aus dem Verlauf der
+letzten 14 Tage; ohne diesen Verlauf wird alles als PV gewertet).
+
+Ein Intervall-Import (z. B. „Analyse Pro – Woche“) ersetzt geschätzte Zeilen; deckt er eine Lücke
+nur teilweise ab, wird der Rest neu verteilt, damit die Summe weiter stimmt. Ein Tageswert-Import
+ersetzt nur Tage, die vollständig geschätzt sind. Importierte Tageswerte werden nie durch Schätzungen
+überschrieben. Nicht geschätzt werden Lücken über 7 Tage, ohne Netzzähler und im Simulator (dann
+nennt ein Ereignis den Grund), ebenso wenig der Ausfall einzelner Geräte, solange andere antworten. Ein Auto, das in der Lücke
+lädt, zählt dort als Hausverbrauch. Ein Import ersetzt eine geschätzte Zeile ganz, auch Felder, die
+die Datei nicht enthält (eine reine PV-Datei löscht also die geschätzten Netzwerte dieser Zeilen; beim Neuverteilen landen
+diese dann in den übrigen geschätzten Zeilen der Lücke, die Summe bleibt richtig).
+Liegt für einen Tag, den die Lücke nur teilweise berührt, schon ein importierter Tageswert vor, wird
+nicht geschätzt. Geräte, die erst nach dem Wiederverbinden antworten, verlieren die Energie bis zu
+ihrer ersten Antwort (wenige Minuten).
+Die Wechselrichter puffern selbst nur ihren PV-Ertrag; Netz- und Hausverlauf gibt es vollständig nur
+im Sunny Portal.
 
 **Euro**: Standard ist der Day-Ahead-Börsenpreis von energy-charts.info (ohne API-Key) plus
 Aufschlag und MwSt.; ein fester Preis und die Einspeisevergütung lassen sich eintragen.

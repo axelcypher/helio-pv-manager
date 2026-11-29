@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from .db import ENERGY_FIELDS, Database
+from .gaps import ESTIMATE, GapWatcher
 from .timeutil import BUCKET, day_bounds, local_day
+
+log = logging.getLogger("helio.energy")
 
 
 def split_ev(pv_wh: float, load_wh: float, ev_wh: float, bat_discharge_wh: float) -> tuple[float, float]:
@@ -48,10 +52,13 @@ class Bucket:
 
 
 class Accumulator:
-    def __init__(self, db: Database, zone: ZoneInfo, source: str = "live"):
+    def __init__(self, db: Database, zone: ZoneInfo, source: str = "live", battery_wh: Callable[[], float | None] | None = None):
         self.db = db
         self.zone = zone
         self.source = source
+        # gaps are filled from the device counters for real devices only (the simulator's
+        # rows are thrown away as a whole, estimates would stay behind)
+        self.gaps = GapWatcher(db, zone, source, battery_wh or (lambda: None)) if source == "live" else None
         self.bucket: Bucket | None = None
         self.prev_counters: dict[str, float | None] = {}
         # the first bucket after a start may continue a bucket flushed by the previous run
@@ -61,6 +68,21 @@ class Accumulator:
     def add(self, ts: float, snap: dict[str, Any]) -> dict[str, Any] | None:
         """Feed one snapshot; returns the closed five-minute row when a bucket ends."""
         start = int(ts // BUCKET * BUCKET)
+        if self.gaps is not None:
+            try:
+                if self.gaps.observe(ts, dict(snap.get("counters", {})), snap.get("soc")):
+                    # counters from before the gap belong to the gap, not to the next row
+                    self.prev_counters = {}
+                elif self.gaps.resume:
+                    # restart without a whole missing interval: continue from the last row
+                    # (not with a hybrid: its consumption is integrated and would miss the
+                    # minutes the counters add)
+                    if not snap.get("load_from_ac"):
+                        self.prev_counters = dict(self.gaps.resume)
+                    self.gaps.resume = {}
+            except Exception:  # noqa: BLE001 - estimating gaps must never stop the recording
+                log.exception("Lückenerkennung fehlgeschlagen")
+                self.gaps.pending = None
         closed = None
         if self.bucket is not None and start != self.bucket.start:
             closed = self._close(self.bucket)
@@ -169,6 +191,11 @@ class Accumulator:
         write_sample(self.db, row, {k: (round(v, 2), b.last_power.get("inv:" + k)) for k, v in inv_energy.items()})
         write_inputs(self.db, b.start, {k: (round(v, 2), b.last_power.get("inp:" + k)) for k, v in inp_energy.items()}, self.source)
         refresh_day(self.db, local_day(b.start, self.zone), self.zone, peak_pv=b.peak_pv)
+        if self.gaps is not None and b.last_ts is not None:
+            try:
+                self.gaps.persist(b.last_ts, b.counters_end, b.soc_last)
+            except Exception:  # noqa: BLE001
+                log.exception("Zählerstände nicht gespeichert")
         return row
 
     def flush(self) -> dict[str, Any] | None:
@@ -226,6 +253,16 @@ def write_sample(db: Database, row: dict[str, Any], inverters: dict[str, tuple[f
         )
 
 
+def day_source(sources: set[str]) -> str:
+    """Label of a day from the sources of its five-minute rows: one source as is, measured
+    plus estimated rows "partly_estimated", anything with imported rows "mixed"."""
+    if len(sources) == 1:
+        return next(iter(sources))
+    if ESTIMATE in sources and not sources & {"import", "import_month"}:
+        return "partly_estimated"
+    return "mixed"
+
+
 def refresh_day(db: Database, day: str, zone: ZoneInfo, peak_pv: float | None = None) -> None:
     """Recompute a daily row from its five-minute rows. Days that only exist as imported
     daily values (no five-minute rows) are left alone; an imported daily value is kept until
@@ -233,16 +270,19 @@ def refresh_day(db: Database, day: str, zone: ZoneInfo, peak_pv: float | None = 
     start, end = day_bounds(day, zone)
     sums = db.one(
         f"SELECT COUNT(*) AS n, {', '.join(f'COALESCE(SUM({f}),0) AS {f}' for f in ENERGY_FIELDS)}, "
-        "MAX(pv_w) AS pv_peak_w, MIN(soc) AS soc_min, MAX(soc) AS soc_max, "
-        "MIN(source) AS source, COUNT(DISTINCT source) AS sources FROM samples WHERE ts >= ? AND ts < ?",
+        "MAX(CASE WHEN source != 'estimate' THEN pv_w END) AS pv_peak_w, MIN(soc) AS soc_min, MAX(soc) AS soc_max, "
+        "GROUP_CONCAT(DISTINCT source) AS sources FROM samples WHERE ts >= ? AND ts < ?",
         (start, end),
     )
     if not sums or not sums["n"]:
         return
-    source = "mixed" if sums["sources"] > 1 else (sums["source"] or "live")
+    sources = set((sums["sources"] or "live").split(","))
+    source = day_source(sources)
     current = db.one("SELECT source FROM daily WHERE day=?", (day,))
     if current and current["source"] in ("import", "import_month") and source != "import":
-        if sums["n"] < 0.95 * (end - start) / BUCKET:
+        # an imported daily value stays until measured rows cover (nearly) the whole day;
+        # estimated rows never replace it
+        if sums["n"] < 0.95 * (end - start) / BUCKET or ESTIMATE in sources:
             return
     peak = max(filter(None, (sums["pv_peak_w"], peak_pv)), default=None)
     existing = db.one("SELECT pv_peak_w FROM daily WHERE day=?", (day,))
@@ -255,23 +295,34 @@ def refresh_day(db: Database, day: str, zone: ZoneInfo, peak_pv: float | None = 
         f"ON CONFLICT(day) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols)}",
         [day] + values,
     )
+    # per-device rows left from estimated samples that an import replaced
+    db.execute(
+        "DELETE FROM inverter_daily WHERE day=? AND source IN (?, 'partly_estimated') AND device NOT IN "
+        "(SELECT DISTINCT device FROM inverter_samples WHERE ts >= ? AND ts < ?)",
+        (day, ESTIMATE, start, end),
+    )
+    db.execute(
+        "DELETE FROM input_daily WHERE day=? AND source IN (?, 'partly_estimated') AND input NOT IN "
+        "(SELECT DISTINCT input FROM input_samples WHERE ts >= ? AND ts < ?)",
+        (day, ESTIMATE, start, end),
+    )
     for inv in db.query(
-        "SELECT device, SUM(energy_wh) AS e, MAX(power_w) AS p, MIN(source) AS s FROM inverter_samples "
+        "SELECT device, SUM(energy_wh) AS e, MAX(power_w) AS p, GROUP_CONCAT(DISTINCT source) AS s FROM inverter_samples "
         "WHERE ts >= ? AND ts < ? GROUP BY device",
         (start, end),
     ):
         db.execute(
             "INSERT INTO inverter_daily (day, device, energy_wh, peak_w, source) VALUES (?,?,?,?,?) "
             "ON CONFLICT(day, device) DO UPDATE SET energy_wh=excluded.energy_wh, peak_w=excluded.peak_w, source=excluded.source",
-            (day, inv["device"], inv["e"], inv["p"], inv["s"]),
+            (day, inv["device"], inv["e"], inv["p"], day_source(set((inv["s"] or "live").split(",")))),
         )
     for inp in db.query(
-        "SELECT input, SUM(energy_wh) AS e, MAX(power_w) AS p, MIN(source) AS s FROM input_samples "
+        "SELECT input, SUM(energy_wh) AS e, MAX(power_w) AS p, GROUP_CONCAT(DISTINCT source) AS s FROM input_samples "
         "WHERE ts >= ? AND ts < ? GROUP BY input",
         (start, end),
     ):
         db.execute(
             "INSERT INTO input_daily (day, input, energy_wh, peak_w, source) VALUES (?,?,?,?,?) "
             "ON CONFLICT(day, input) DO UPDATE SET energy_wh=excluded.energy_wh, peak_w=excluded.peak_w, source=excluded.source",
-            (day, inp["input"], inp["e"], inp["p"], inp["s"]),
+            (day, inp["input"], inp["e"], inp["p"], day_source(set((inp["s"] or "live").split(",")))),
         )

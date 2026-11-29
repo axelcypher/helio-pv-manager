@@ -1,12 +1,19 @@
 import { useMemo, useState } from 'preact/hooks'
 import { useApi } from '../api'
 import { Chart, COLORS } from '../components/Chart'
-import { dayOption, periodOption, inverterDayOption, inverterPeriodOption, roofSeries } from '../components/options'
+import { dayOption, estimatedRanges, nextMidnight, periodOption, inverterDayOption, inverterPeriodOption, roofSeries } from '../components/options'
 import { Card, Stat, Ring, Empty } from '../components/ui'
 import { usePeriod, PeriodNav } from '../components/Period'
 import { kwh, energy, power, num, eur, todayIso } from '../format'
 
-const SOURCE_TAG = { import: 'importiert', import_month: 'Monatswert importiert', sim: 'simuliert', mixed: 'teils importiert' }
+const SOURCE_TAG = { import: 'importiert', import_month: 'Monatswert importiert', sim: 'simuliert', mixed: 'teils importiert', estimate: 'geschätzt', partly_estimated: 'teils geschätzt' }
+const hm = (ts) => new Date(ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+/** "von 06:10 bis 07:00 Uhr und von 09:00 bis 10:30 Uhr"; a stretch up to midnight ends at 24:00. */
+export function rangeText(ranges, day) {
+  const midnight = nextMidnight(day) / 1000
+  const parts = ranges.map(([a, b]) => `von ${hm(a)} bis ${b >= midnight ? '24:00' : hm(b)} Uhr`)
+  return parts.length > 1 ? parts.slice(0, -1).join(', ') + ' und ' + parts[parts.length - 1] : parts[0]
+}
 
 export function History({ live, params }) {
   const p = usePeriod(params)
@@ -19,9 +26,10 @@ export function History({ live, params }) {
   const [roofs] = useApi('/api/roofs')
   const areaNames = useMemo(() => Object.fromEntries((roofs?.areas || []).map((a) => [a.id, a.name])), [roofs])
   const roofData = useMemo(() => (data && data.period === period && roofs ? roofSeries(data, roofs.areas) : null), [data, period, roofs])
-  const roof = useMemo(() => (roofData ? (period === 'day' ? inverterDayOption(roofData, areaNames) : inverterPeriodOption(roofData, areaNames)) : null), [roofData, period, areaNames])
+  const roof = useMemo(() => (roofData ? (period === 'day' ? inverterDayOption(roofData, areaNames, { perInput: true }) : inverterPeriodOption(roofData, areaNames)) : null), [roofData, period, areaNames])
   const inv = useMemo(() => (data && data.period === period ? (period === 'day' ? inverterDayOption(data, names) : inverterPeriodOption(data, names)) : null), [data, period, names])
 
+  const estimated = useMemo(() => (data && data.period === 'day' && period === 'day' ? estimatedRanges(data.points) : []), [data, period])
   const t = data?.totals || {}
   const k = data?.kpi || {}
   const f = data?.finance
@@ -35,6 +43,7 @@ export function History({ live, params }) {
       <h2 class="page-title">{p.title}{SOURCE_TAG[data?.source] && <span class="tag">{SOURCE_TAG[data.source]}</span>}</h2>
       {error && <div class="notice error">{error}</div>}
       {period === 'day' && data?.counting_since && <p class="notice small">Helio hat an diesem Tag erst ab {new Date(data.counting_since * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr mitgezählt. Frühere Werte lassen sich aus dem Sunny Portal importieren (Einstellungen → Import).</p>}
+      {estimated.length > 0 && <p class="notice small">{(() => { const r = rangeText(estimated, data.key); return r[0].toUpperCase() + r.slice(1) })()} war Helio nicht mit den Geräten verbunden. Die Werte für {estimated.length > 1 ? 'diese Zeiten' : 'diese Zeit'} sind aus den Zählerständen geschätzt{data.estimate_incomplete ? '. Weil nicht alle Werte der Wechselrichter vorlagen, sind Erzeugung und Verbrauch zu niedrig.' : ': Die Summen stimmen, nur der Verlauf ist angenähert.'} Ein Import aus dem Sunny Portal (Einstellungen → Import) ersetzt die geschätzten Werte.</p>}
 
       <div class="stat-grid wide">
         <Stat label="Erzeugung" color={COLORS.pv} value={energy(t.pv_wh)} sub={data?.peak_w ? `Spitze ${power(data.peak_w)}` : ''} />

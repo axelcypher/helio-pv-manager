@@ -373,7 +373,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     async def import_commit(file: UploadFile = File(...)):
         content = await _read_upload(file)
         try:
-            info = await asyncio.to_thread(run_import, db, content, file.filename or "upload.csv", engine.zone, True, _inverter_names())
+            info = await asyncio.to_thread(run_import, db, content, file.filename or "upload.csv", engine.zone, True, _inverter_names(), engine._battery_wh())
         except ImportError_ as exc:
             raise HTTPException(400, str(exc))
         if info.get("already_imported"):

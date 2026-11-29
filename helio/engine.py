@@ -55,7 +55,7 @@ class Engine:
         self.zone = tz(config.timezone)
         self.source = "sim" if config.simulation else "live"
         self.drivers: list[Driver] = []
-        self.accumulator = Accumulator(db, self.zone, self.source)
+        self.accumulator = Accumulator(db, self.zone, self.source, battery_wh=self._battery_wh)
         self.controller = ChargeController(
             lambda: self.settings.get("charging"), self.event, db=db, on_fallback_result=self._fallback_result
         )
@@ -229,9 +229,50 @@ class Engine:
                 q.put_nowait(snap)
         return snap
 
+    def _gap_tracked(self) -> bool:
+        return self.accumulator.gaps is not None and bool(
+            self.db.one("SELECT 1 AS x FROM meta WHERE key=?", (f"last_point:{self.source}",))
+        )
+
+    def _battery_wh(self) -> float | None:
+        kwh = (self.settings.get("site") or {}).get("battery_kwh")
+        return float(kwh) * 1000 if kwh else None
+
     async def _book(self, snap: dict[str, Any], now: float) -> None:
         if snap["has_data"]:
             self.accumulator.add(now, snap)
+        gaps = self.accumulator.gaps
+        while gaps is not None and gaps.filled:
+            await self._gap_event(gaps.filled.pop(0))
+
+    async def _gap_event(self, info: dict[str, Any]) -> None:
+        from datetime import datetime
+        a = datetime.fromtimestamp(info["from"], self.zone)
+        b = datetime.fromtimestamp(info["to"], self.zone)
+        kwh = lambda wh: f"{wh / 1000:.2f}".replace(".", ",")  # noqa: E731
+        if a.date() == b.date():
+            when = f"am {a:%d.%m.} von {a:%H:%M} bis {b:%H:%M} Uhr"
+        else:
+            when = f"vom {a:%d.%m.} {a:%H:%M} Uhr bis {b:%d.%m.} {b:%H:%M} Uhr"
+        if not info.get("rows"):
+            await self.event(
+                "warning", "system",
+                f"Helio war {when} nicht mit den Geräten verbunden. Die Werte ließen sich nicht schätzen, weil "
+                f"{info.get('reason', 'Zählerstände fehlen')}. Ein Import aus dem Sunny Portal kann die Lücke füllen.",
+                notify=False,
+            )
+            return
+        msg = (
+            f"Helio war {when} nicht mit den Geräten verbunden. Die Werte sind aus den Zählerständen geschätzt: "
+            f"Erzeugung {kwh(info['pv_wh'])} kWh, Verbrauch {kwh(info['load_wh'])} kWh, "
+            f"Netzbezug {kwh(info['import_wh'])} kWh, Einspeisung {kwh(info['export_wh'])} kWh. "
+            "Ein Import aus dem Sunny Portal ersetzt die geschätzten Werte."
+        )
+        if info.get("battery_unknown"):
+            msg += " Ohne Batteriekapazität (Einstellungen → Anlage) ist die Erzeugung des Hybrid-Wechselrichters unbekannt und fehlt."
+        elif not info.get("complete"):
+            msg += " Weil nicht alle Wechselrichter erreichbar waren, sind Erzeugung und Verbrauch zu niedrig."
+        await self.event("info", "system", msg, notify=False)
 
     def _snapshot(self, now: float) -> dict[str, Any]:
         inverters: dict[str, Any] = {}
@@ -244,9 +285,12 @@ class Engine:
                 inverters[d.id] = {"name": d.name, "online": d.state.online, "power_w": (v or {}).get("power_w", 0), "day_wh": (v or {}).get("day_wh"), "values": v, "hybrid": isinstance(d, SmaHybrid)}
                 if v:
                     if not isinstance(d, SmaHybrid):
-                        # the hybrid's total yield counts AC output (battery included):
-                        # its PV energy is integrated from the DC power instead
                         counters["inv_total:" + d.id] = v.get("total_wh")
+                    else:
+                        # the hybrid's total yield counts AC output (battery included): its
+                        # PV energy is integrated from the DC power; the AC counter only
+                        # serves to estimate recording gaps (gaps.py)
+                        counters["inv_ac_total:" + d.id] = v.get("total_wh")
                     if inverter_grid is None and "grid_import_w" in v:
                         inverter_grid = v
             if isinstance(d, SmaInverter):
@@ -378,7 +422,8 @@ class Engine:
             self._start_logged = True
             online = sum(1 for d in self.drivers if d.state.online)
             msg = f"Helio gestartet, {online} von {len(self.drivers)} Geräten erreichbar"
-            gap = self._recording_gap()
+            # with stored counters the gap gets its own event once it is estimated
+            gap = None if self._gap_tracked() else self._recording_gap()
             if gap:
                 msg += f". Keine Aufzeichnung von {gap[0]} bis {gap[1]}"
             await self.event("info", "system", msg, notify=False)

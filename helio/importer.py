@@ -8,6 +8,8 @@ anything is written.
 
 Idempotency: a file already imported (same SHA-256) is refused; rows are upserted per
 interval or day, and never replace rows measured by the app itself (source live/sim).
+Rows Helio estimated from the device counters after a recording gap (source "estimate",
+see gaps.py) are replaced: the export carries the real course.
 """
 
 from __future__ import annotations
@@ -23,7 +25,8 @@ from zoneinfo import ZoneInfo
 
 from .db import Database
 from .energy import refresh_day, split_ev, write_sample
-from .timeutil import BUCKET, local_day
+from .gaps import ESTIMATE, refill_after_import
+from .timeutil import BUCKET, day_bounds, local_day
 
 # target field -> keyword patterns (lowercase); first match wins, order matters
 FIELD_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
@@ -287,9 +290,11 @@ def _interval_minutes(stamps: list[datetime]) -> int:
 
 
 def run_import(
-    db: Database, content: bytes, filename: str, zone: ZoneInfo, commit: bool = True, inverters: dict[str, str] | None = None
+    db: Database, content: bytes, filename: str, zone: ZoneInfo, commit: bool = True, inverters: dict[str, str] | None = None,
+    battery_wh: float | None = None,
 ) -> dict[str, Any]:
-    """inverters: configured inverter ids -> names, to file per-inverter columns under them."""
+    """inverters: configured inverter ids -> names, to file per-inverter columns under them;
+    battery_wh: capacity, to rebalance estimated gaps an import covers only partly."""
     sha = hashlib.sha256(content).hexdigest()
     info = detect(content, inverters)
     data = info.pop("_data")
@@ -336,7 +341,7 @@ def run_import(
     info["last"] = str(records[-1]["when"]) if records else None
     if not commit or existing:
         return info
-    written = _write(db, info["kind"], records, zone)
+    written = _write(db, info["kind"], records, zone, battery_wh)
     db.execute(
         "INSERT INTO imports (sha256, filename, ts, kind, rows, first, last) VALUES (?,?,?,?,?,?,?)",
         (sha, filename, int(time.time()), info["kind"], written, info["first"], info["last"]),
@@ -356,19 +361,27 @@ def _local_ts(when: datetime, zone: ZoneInfo, previous: int | None) -> int:
     return ts
 
 
-def _write(db: Database, kind: str, records: list[dict[str, Any]], zone: ZoneInfo) -> int:
-    measured = lambda table, key, val: db.one(f"SELECT source FROM {table} WHERE {key}=? AND source NOT IN ('import', 'import_month')", (val,))  # noqa: E731
+def _write(db: Database, kind: str, records: list[dict[str, Any]], zone: ZoneInfo, battery_wh: float | None = None) -> int:
+    measured = lambda table, key, val: db.one(f"SELECT source FROM {table} WHERE {key}=? AND source NOT IN ('import', 'import_month', '{ESTIMATE}')", (val,))  # noqa: E731
     if kind == "interval":
-        return _write_intervals(db, records, zone, measured)
+        return _write_intervals(db, records, zone, measured, battery_wh)
     if kind == "month":
         return _write_months(db, records)
     written = 0
+    replaced: list[tuple[int, int]] = []
     with db.tx():
         for rec in records:
             when = rec["when"]
             day = when.isoformat() if isinstance(when, date) and not isinstance(when, datetime) else None
             if day is None or measured("daily", "day", day):
                 continue
+            # a day Helio only estimated: the imported value replaces its estimated rows
+            start, end = day_bounds(day, zone)
+            for table in ("samples", "inverter_samples", "input_samples"):
+                db.execute(f"DELETE FROM {table} WHERE ts >= ? AND ts < ? AND source=?", (start, end, ESTIMATE))
+            for table in ("inverter_daily", "input_daily"):
+                db.execute(f"DELETE FROM {table} WHERE day=? AND source=?", (day, ESTIMATE))
+            replaced.append((start, end))
             # daily values replace a monthly total imported earlier for the same month
             db.execute("DELETE FROM daily WHERE day=? AND source='import_month'", (day[:8] + "01",))
             vals = {fld: rec[fld][0] for fld in ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev", "self") if fld in rec}
@@ -384,10 +397,13 @@ def _write(db: Database, kind: str, records: list[dict[str, Any]], zone: ZoneInf
                 [day] + values,
             )
             written += 1
+    if replaced:
+        # the other days of estimated gaps that reached into these days: book them anew (once)
+        refill_after_import(db, zone, min(a for a, _ in replaced), max(b for _, b in replaced), battery_wh)
     return written
 
 
-def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo, measured) -> int:
+def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo, measured, battery_wh: float | None = None) -> int:
     stamps = [r["when"] for r in records if isinstance(r["when"], datetime)]
     minutes = max(1, _interval_minutes(stamps))
     hours = minutes / 60
@@ -434,6 +450,9 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
         for ts, energies in sorted(buckets.items()):
             if measured("samples", "ts", ts):
                 continue
+            # an estimated row goes as a whole, also the fields the export does not carry
+            for table in ("samples", "inverter_samples", "input_samples"):
+                db.execute(f"DELETE FROM {table} WHERE ts=? AND source=?", (ts, ESTIMATE))
             row: dict[str, Any] = {"ts": ts, "source": "import"}
             for fld, v in energies.items():
                 row[f"{fld}_wh"] = round(v, 2)
@@ -447,6 +466,9 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
             days.add(local_day(ts, zone))
         for day in days:
             refresh_day(db, day, zone)
+    if buckets:
+        # estimated gaps this import covered only partly: book their rest again
+        refill_after_import(db, zone, min(buckets), max(buckets) + BUCKET, battery_wh)
     return used
 
 

@@ -14,6 +14,69 @@ function gapped(pts, get) {
   return out
 }
 
+/** Stretches of a day that Helio estimated from the device counters after a recording gap,
+ *  as [start, end] in unix seconds. */
+export function estimatedRanges(pts) {
+  const out = []
+  for (const p of pts || []) {
+    if (p.source !== 'estimate') continue
+    const last = out[out.length - 1]
+    // consecutive five-minute rows form one stretch
+    if (last && p.ts <= last[1]) last[1] = p.ts + 300
+    else out.push([p.ts, p.ts + 300])
+  }
+  return out
+}
+
+/** Start of the next local day in ms (23 or 25 hours on daylight-saving days). */
+export function nextMidnight(day) {
+  const m = new Date(day + 'T00:00:00')
+  m.setDate(m.getDate() + 1)
+  return m.getTime()
+}
+
+/** Quiet band behind a day chart for the estimated stretches; the label only where the
+ *  band is wide enough to hold it. */
+function estimatedArea(ranges, t, compact, text = 'geschätzt') {
+  const narrow = compact || window.innerWidth < 720
+  const minLabel = (narrow ? 3 : 1.5) * 3600
+  return {
+    silent: true,
+    itemStyle: { color: t.estimate, borderColor: t.estimateLine, borderWidth: 1, borderType: 'dashed', opacity: 1 },
+    data: ranges.map(([a, b]) => [
+      { xAxis: a * 1000, label: { show: b - a >= minLabel, position: 'insideTop', color: t.text, fontSize: compact ? 10 : 11, formatter: text } },
+      { xAxis: b * 1000 },
+    ]),
+  }
+}
+
+const inRanges = (ranges, ms) => ranges.some(([a, b]) => ms >= a * 1000 && ms < b * 1000)
+
+/** Splits each line into its measured part and a dotted, fainter estimated part (same name,
+ *  so the legend switches both), so an estimate never looks like a measurement. */
+function splitEstimated(series, ranges) {
+  if (!ranges.length) return series
+  const near = (ms) => ranges.some(([a, b]) => ms >= a * 1000 - 300000 && ms <= b * 1000)
+  const out = []
+  for (const s of series) {
+    out.push({ ...s, data: s.data.map(([x, v]) => [x, inRanges(ranges, x) ? null : v]) })
+    out.push({
+      ...s,
+      lineStyle: { ...s.lineStyle, type: 'dotted', opacity: 0.8 },
+      ...(s.areaStyle ? { areaStyle: { ...s.areaStyle, opacity: s.areaStyle.opacity / 2 } } : {}),
+      data: s.data.map(([x, v]) => [x, near(x) ? v : null]),
+    })
+  }
+  return out
+}
+
+/** Tooltip lines: one per series name, empty values left out. */
+function tooltipLines(items, fmt) {
+  const seen = new Set()
+  return items.filter((i) => i.value[1] != null && !seen.has(i.seriesName) && seen.add(i.seriesName))
+    .map((i) => `${i.marker} ${i.seriesName}: ${fmt(i)}`).join('<br/>')
+}
+
 /** Day chart in the style of the Sunny Portal: PV area, consumption line, battery and grid, SoC. */
 export function dayOption(day, { compact = false } = {}) {
   const o = baseOption()
@@ -31,11 +94,17 @@ export function dayOption(day, { compact = false } = {}) {
     ...(hasEv ? [{ name: 'Auto', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.ev, data: gapped(pts, (p) => kw(p.ev_w)) }] : []),
     { name: 'Ladezustand', type: 'line', yAxisIndex: 1, smooth: 0.3, showSymbol: false, lineStyle: { width: 2, type: 'dashed' }, color: t.soc, data: gapped(pts, (p) => p.soc) },
   ]
+  // estimated stretches: a quiet band behind the lines, named in the tooltip
+  const estimated = estimatedRanges(pts)
+  const isEstimated = (ms) => inRanges(estimated, ms)
+  const names = series.map((s) => s.name)
+  const drawn = splitEstimated(series, estimated)
+  if (estimated.length) drawn[0].markArea = estimatedArea(estimated, t, compact)
   const start = day?.key ? new Date(day.key + 'T00:00:00').getTime() : undefined
   return {
     ...o,
     // every series in its energy colour; the car only when it charged that day
-    legend: { ...o.legend, data: series.filter((s) => s.name !== 'Auto' || hasEv).map((s) => s.name), textStyle: { ...o.legend.textStyle, fontSize: compact && window.innerWidth < 520 ? 11 : 12 } },
+    legend: { ...o.legend, data: names.filter((n) => n !== 'Auto' || hasEv), textStyle: { ...o.legend.textStyle, fontSize: compact && window.innerWidth < 520 ? 11 : 12 } },
     tooltip: {
       ...o.tooltip,
       valueFormatter: undefined,
@@ -43,20 +112,17 @@ export function dayOption(day, { compact = false } = {}) {
         if (!items.length) return ''
         const ts = new Date(items[0].value[0])
         const head = ts.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
-        return `<b>${head} Uhr</b><br/>` + items.map((i) => {
-          const v = i.value[1]
-          const txt = i.seriesName === 'Ladezustand' ? `${num(v)} %` : `${num(v, 2)} kW`
-          return `${i.marker} ${i.seriesName}: ${txt}`
-        }).join('<br/>')
+        const note = isEstimated(items[0].value[0]) ? ' – geschätzt' : ''
+        return `<b>${head} Uhr</b>${note}<br/>` + tooltipLines(items, (i) => (i.seriesName === 'Ladezustand' ? `${num(i.value[1])} %` : `${num(i.value[1], 2)} kW`))
       },
     },
-    xAxis: { type: 'time', min: start, max: start ? start + 86400000 : undefined, ...axisStyle(t), splitLine: { show: false },
+    xAxis: { type: 'time', min: start, max: start ? nextMidnight(day.key) : undefined, ...axisStyle(t), splitLine: { show: false },
       axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
     yAxis: [
       { type: 'value', name: unitName('kW'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t, 'kW') },
       { type: 'value', name: unitName('%'), min: 0, max: 100, nameTextStyle: { color: t.text }, ...axisStyle(t, '%'), splitLine: { show: false } },
     ],
-    series,
+    series: drawn,
   }
 }
 
@@ -83,22 +149,43 @@ export function periodOption(data) {
   }
 }
 
-export function inverterDayOption(day, names) {
+export function inverterDayOption(day, names, { perInput = false } = {}) {
   const o = baseOption()
   const t = o._theme
   const inv = day?.inverters || {}
   const series = Object.entries(inv).map(([id, rows], i) => ({
     name: names[id] || id, type: 'line', stack: 'inv', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.5 }, lineStyle: { width: 1 },
-    color: COLORS.inv[i % COLORS.inv.length], data: rows.map((r) => [r[0] * 1000, kw(r[1])]),
+    // a break where no row exists (outage; per input there are no estimates), so the line
+    // does not bridge it
+    color: COLORS.inv[i % COLORS.inv.length], data: gapped(rows.map((r) => ({ ts: r[0], v: r[1] })), (p) => kw(p.v)),
   }))
+  const estimated = estimatedRanges(day?.points)
+  // per PV input nothing is estimated: the band says so instead of "geschätzt"
+  if (estimated.length && series.length) series[0].markArea = estimatedArea(estimated, t, false, perInput ? 'keine Werte je Eingang' : 'geschätzt')
+  // estimated stretches fainter and dotted, so they do not read as measured; both parts
+  // stay in the same stack (the other part is null there)
+  const drawn = estimated.length ? series.flatMap((sr) => [
+    { ...sr, data: sr.data.map(([x, v]) => [x, inRanges(estimated, x) ? null : v]) },
+    { ...sr, areaStyle: { opacity: 0.2 }, lineStyle: { width: 1, type: 'dotted' }, data: sr.data.map(([x, v]) => [x, inRanges(estimated, x) ? v : null]) },
+  ]) : series
   const start = day?.key ? new Date(day.key + 'T00:00:00').getTime() : undefined
   return {
     ...o,
-    tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 2)} kW` },
-    xAxis: { type: 'time', min: start, max: start ? start + 86400000 : undefined, ...axisStyle(t), splitLine: { show: false },
+    tooltip: {
+      ...o.tooltip,
+      valueFormatter: (v) => `${num(v, 2)} kW`,
+      formatter: estimated.length ? (items) => {
+        if (!items.length) return ''
+        const ms = items[0].value[0]
+        const head = new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+        const note = inRanges(estimated, ms) ? ' – geschätzt' : ''
+        return `<b>${head} Uhr</b>${note}<br/>` + tooltipLines(items, (i) => `${num(i.value[1], 2)} kW`)
+      } : undefined,
+    },
+    xAxis: { type: 'time', min: start, max: start ? nextMidnight(day.key) : undefined, ...axisStyle(t), splitLine: { show: false },
       axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
     yAxis: { type: 'value', name: unitName('kW'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t, 'kW') },
-    series,
+    series: drawn,
   }
 }
 
