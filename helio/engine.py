@@ -14,7 +14,7 @@ from .config import Config
 from .controller import de, MODES, ChargeController
 from .db import ENERGY_FIELDS, Database
 from .devices import AbbTerraAC, Driver, SmaEnergyMeter, SmaHybrid, SmaInverter, SmaStorage, make_driver
-from .energy import Accumulator, apply_day_counters
+from .energy import Accumulator
 from .notify import Notifier
 from .prices import fetch_prices, household_ct
 from .settings import Settings
@@ -65,6 +65,8 @@ class Engine:
         self._bg: set[asyncio.Task] = set()
         self.notifier = Notifier(config, lambda: self.settings.get("notifications"))
         self.stats = Stats(db, self.zone, lambda: self.settings.get("tariff"))
+        # the five minutes not yet written count on every page (day, month, year, total)
+        self.stats.live_extra = self.live_bucket
         self.live: dict[str, Any] = {}
         self.history: collections.deque = collections.deque(maxlen=int(6 * 3600 / max(1.0, config.poll_interval)))
         self.subscribers: set[asyncio.Queue] = set()
@@ -214,14 +216,6 @@ class Engine:
     async def _book(self, snap: dict[str, Any], now: float) -> None:
         if snap["has_data"]:
             self.accumulator.add(now, snap)
-            # right after midnight the inverters may still report yesterday's day counter
-            local = datetime.fromtimestamp(now, self.zone)
-            if local.hour >= 1 and snap.get("inverters"):
-                counters = {k: (i.get("day_wh"), bool(i.get("hybrid"))) for k, i in snap["inverters"].items() if i.get("online")}
-                try:
-                    apply_day_counters(self.db, local.date().isoformat(), counters)
-                except Exception:  # booking must never stop the poll loop
-                    log.exception("Tageszähler nicht übernommen")
 
     def _snapshot(self, now: float) -> dict[str, Any]:
         inverters: dict[str, Any] = {}
@@ -331,21 +325,31 @@ class Engine:
 
     _today_cache: dict[str, float] | None = None
 
+    def live_bucket(self) -> tuple[str, dict[str, float]] | None:
+        """Energy of the five-minute interval that is not written yet, with its day. None
+        when there is none, or the day is an imported daily value (already complete)."""
+        b = self.accumulator.bucket
+        if b is None:
+            return None
+        day = local_day(b.start, self.zone)
+        row = self.db.one("SELECT source FROM daily WHERE day=?", (day,))
+        if row and row["source"] in ("import", "import_month"):
+            return None
+        e = {f: 0.0 for f in ENERGY_FIELDS}
+        e["pv_wh"] = sum(b.inv_integrated.values()) if b.inv_integrated else b.integrated.get("pv_w", 0.0)
+        for f, k in (("import_wh", "import_w"), ("export_wh", "export_w"), ("bat_charge_wh", "bat_charge_w"),
+                     ("bat_discharge_wh", "bat_discharge_w"), ("ev_wh", "ev_w"), ("load_wh", "load_w")):
+            e[f] = b.integrated.get(k, 0.0)
+        return day, e
+
     def today_totals(self) -> dict[str, float]:
         day = local_day(time.time(), self.zone)
         row = self.db.one("SELECT * FROM daily WHERE day=?", (day,)) or {}
         totals = {f: float(row.get(f) or 0.0) for f in ENERGY_FIELDS}
-        b = self.accumulator.bucket
-        # an imported daily value already covers the whole day: adding the live bucket
-        # would count it twice
-        if b is not None and local_day(b.start, self.zone) == day and row.get("source") not in ("import", "import_month"):
-            totals["pv_wh"] += sum(b.inv_integrated.values()) if b.inv_integrated else b.integrated.get("pv_w", 0.0)
-            totals["import_wh"] += b.integrated.get("import_w", 0.0)
-            totals["export_wh"] += b.integrated.get("export_w", 0.0)
-            totals["bat_charge_wh"] += b.integrated.get("bat_charge_w", 0.0)
-            totals["bat_discharge_wh"] += b.integrated.get("bat_discharge_w", 0.0)
-            totals["ev_wh"] += b.integrated.get("ev_w", 0.0)
-            totals["load_wh"] += b.integrated.get("load_w", 0.0)
+        extra = self.live_bucket()
+        if extra and extra[0] == day:
+            for f, v in extra[1].items():
+                totals[f] += v
         totals = {k: round(v, 1) for k, v in totals.items()}
         from .stats import kpis
 
@@ -354,6 +358,10 @@ class Engine:
         return totals
 
     async def _device_events(self) -> None:
+        if not getattr(self, "_start_logged", False) and self.drivers:
+            self._start_logged = True
+            online = sum(1 for d in self.drivers if d.state.online)
+            await self.event("info", "system", f"Helio gestartet, {online} von {len(self.drivers)} Geräten erreichbar", notify=False)
         for d in self.drivers:
             st = d.state
             if st.online:

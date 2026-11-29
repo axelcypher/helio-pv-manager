@@ -33,12 +33,19 @@ function Flow({ from, to, watts, color, max }) {
   const active = watts > 15
   const speed = active ? Math.max(0.6, 3.2 - (watts / max) * 2.6) : 0
   const width = active ? 2 + Math.min(5, (watts / max) * 5) : 1.5
-  // horizontal S-curve from the right edge of the left node to the left edge of the right node
+  // right angles only: out horizontally, one vertical run at the middle, in horizontally,
+  // with small rounded elbows (no diagonal or curved runs)
   const [l, r] = a.x <= b.x ? [[from, a], [to, b]] : [[to, b], [from, a]]
-  const x1 = l[1].x + HALF[l[0]], x2 = r[1].x - HALF[r[0]], mid = (x1 + x2) / 2
-  const ends = `M${x1},${l[1].y} C${mid},${l[1].y} ${mid},${r[1].y} ${x2},${r[1].y}`
+  const x1 = l[1].x + HALF[l[0]], x2 = r[1].x - HALF[r[0]], mid = Math.round((x1 + x2) / 2)
+  const y1 = l[1].y, y2 = r[1].y
+  const ortho = (xa, ya, xb, yb) => {
+    if (ya === yb) return `M${xa},${ya} H${xb}`
+    const rad = 10, dir = yb > ya ? 1 : -1, sx = xb > xa ? 1 : -1
+    return `M${xa},${ya} H${mid - sx * rad} Q${mid},${ya} ${mid},${ya + dir * rad} V${yb - dir * rad} Q${mid},${yb} ${mid + sx * rad},${yb} H${xb}`
+  }
+  const ends = ortho(x1, y1, x2, y2)
   // the dash runs along the path; for flows towards the left the path is drawn backwards
-  const d = a.x <= b.x ? ends : `M${x2},${r[1].y} C${mid},${r[1].y} ${mid},${l[1].y} ${x1},${l[1].y}`
+  const d = a.x <= b.x ? ends : ortho(x2, y2, x1, y1)
   return (
     <g>
       <path d={ends} class="flow-track" />
@@ -64,7 +71,7 @@ export function EnergyFlow({ live }) {
     pv: power(pv),
     grid: imp > exp ? `${power(imp)} Bezug` : exp > 15 ? `${power(exp)} Einspeisung` : power(0),
     bat: !batKnown ? 'nicht verfügbar' : charge > 15 ? `${power(charge)} laden` : discharge > 15 ? `${power(discharge)} entladen` : 'Ruhe',
-    ev: ev > 15 ? power(ev) : live?.wallbox?.plugged ? 'verbunden' : live?.wallbox ? 'kein Auto' : 'nicht verbunden',
+    ev: ev > 15 ? power(ev) : live?.wallbox?.plugged ? 'verbunden' : live?.wallbox ? 'kein Auto' : 'nicht eingerichtet',
     home: power(house),
   }
   const nodeValue = (key) => {
@@ -82,7 +89,7 @@ export function EnergyFlow({ live }) {
     return pv > 15 ? 'erzeugt' : 'keine Sonne'
   }
   return (
-    <svg viewBox="-12 0 494 310" class="energy-flow" role="img" aria-label={`Energiefluss: Sonne ${values.pv}, Haus ${values.home}, Netz ${values.grid}, Batterie ${values.bat}, Auto ${values.ev}`}>
+    <svg viewBox="-52 0 534 310" class="energy-flow" role="img" aria-label={`Energiefluss: Sonne ${values.pv}, Haus ${values.home}, Netz ${values.grid}, Batterie ${values.bat}, Auto ${values.ev}`}>
       <Flow from="pv" to="home" watts={pv} color="var(--c-pv)" max={max} />
       <Flow from="home" to="grid" watts={exp} color="var(--c-export)" max={max} />
       <Flow from="grid" to="home" watts={imp} color="var(--c-grid)" max={max} />

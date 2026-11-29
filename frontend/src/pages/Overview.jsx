@@ -24,7 +24,8 @@ export function Overview({ live, site }) {
   const devices = live?.devices || []
   return (
     <div class="dash">
-      <Card title="Jetzt" class="c-12 hero" href="#/verlauf" subtitle={live ? `Stand ${new Date(live.ts * 1000).toLocaleTimeString('de-DE')} Uhr` : 'Warte auf Daten …'}>
+      <Card title="Jetzt" class="c-12 hero" href="#/verlauf" subtitle={live ? `Stand ${new Date(live.ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr` : 'Warte auf Daten …'}>
+        {day?.counting_since && <p class="notice small">Helio zählt heute erst seit {new Date(day.counting_since * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr. Die Tageswerte sind deshalb kleiner als beim Wechselrichter.</p>}
         <div class="flow-wrap">
           <EnergyFlow live={live} />
           <dl class="metric-list">
@@ -40,9 +41,9 @@ export function Overview({ live, site }) {
         <div class="gen-grid">
           <Gauge watts={live?.pv_w} kwp={kwp} />
           <div class="minis">
-            <Mini label="Heute" total={energy(t.pv_wh)} data={(day?.points || []).map((p) => p.pv_w || 0)} kind="area" />
-            <Mini label="Aktueller Monat" total={energy(month?.totals?.pv_wh)} data={(month?.buckets || []).map((b) => b.pv_wh || 0)} />
-            <Mini label="Aktuelles Jahr" total={energy(year?.totals?.pv_wh)} data={(year?.buckets || []).map((b) => b.pv_wh || 0)} />
+            <Mini label="Heute" total={energy(t.pv_wh)} data={day ? (day.points || []).map((p) => p.pv_w || 0) : null} kind="area" />
+            <Mini label="Aktueller Monat" total={energy(month?.totals?.pv_wh)} data={month ? (month.buckets || []).map((b) => b.pv_wh || 0) : null} unit="Tage" />
+            <Mini label="Aktuelles Jahr" total={energy(year?.totals?.pv_wh)} data={year ? (year.buckets || []).map((b) => b.pv_wh || 0) : null} unit="Monate" />
           </div>
         </div>
       </Card>
@@ -170,9 +171,12 @@ function splitPower(w) {
   return i > 0 ? [s.slice(0, i), s.slice(i + 1)] : [s, '']
 }
 
-/** Tiny chart without axes: area for a day, bars for month and year. */
-function Mini({ label, total, data, kind = 'bar' }) {
+/** Tiny chart without axes: area for a day, bars for month and year. Bars need at least
+ *  two periods to compare; before that a short note stands in their place. */
+function Mini({ label, total, data, kind = 'bar', unit }) {
+  const sparse = data && (kind === 'bar' ? data.length < 2 : !data.some((v) => v > 0))
   const option = useMemo(() => {
+    if (!data) return null
     const t = themeVars()
     const max = Math.max(1, ...data)
     const today = data.length - 1
@@ -189,7 +193,9 @@ function Mini({ label, total, data, kind = 'bar' }) {
   return (
     <div class="mini">
       <div>
-        {data.length ? <Chart option={option} height={46} /> : <div class="skeleton" style={{ height: 46 }} />}
+        {!data ? <div class="skeleton" style={{ height: 46 }} />
+          : sparse ? <div class="mini-empty faint small">{kind === 'bar' ? `Vergleich ab zwei ${unit}` : 'noch keine Erzeugung'}</div>
+          : <Chart option={option} height={46} />}
         <div class="mini-label">{label}</div>
       </div>
       <div class="mini-total"><Num text={total} /></div>
@@ -226,6 +232,19 @@ function BatteryCard({ live, site }) {
 
 function RoofsCard({ data }) {
   const areas = data?.areas || []
+  if (data && !data.configured && areas.length) {
+    const now = areas.reduce((x, a) => x + (a.power_w || 0), 0)
+    const today = areas.reduce((x, a) => x + (a.today_wh || 0), 0)
+    return (
+      <Card title="Dachflächen" class="c-3" href="#/einstellungen?s=daecher">
+        <p class="muted">Noch nicht eingerichtet. Unter Einstellungen → Dachflächen lassen sich die {areas.length} Eingänge der Wechselrichter den Dächern zuordnen.</p>
+        <div class="kpi-row">
+          <Kpi value={power(now)} label="alle Eingänge jetzt" />
+          <Kpi value={kwh(today)} label="heute" size="sm" align="right" />
+        </div>
+      </Card>
+    )
+  }
   const sum = Math.max(1, areas.reduce((x, a) => x + (a.power_w || 0), 0))
   const named = (a, dir) => dir && a.name.toLowerCase().includes(dir.toLowerCase())
   return (
@@ -268,7 +287,7 @@ function WallboxCard({ live }) {
           {wb.plugged && ctl?.reason && <div class="faint small" style={{ marginTop: 'var(--s3)' }}>{ctl.reason}</div>}
         </>
       ) : (
-        <div class="muted">Wallbox nicht verbunden.</div>
+        <div class="muted">Wallbox noch nicht eingerichtet.</div>
       )}
     </Card>
   )

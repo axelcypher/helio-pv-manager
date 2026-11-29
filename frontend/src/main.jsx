@@ -19,8 +19,8 @@ const ROUTES = [
   { path: 'verlauf', label: 'Verlauf', icon: 'M4 19V5M4 19h16M8 15l3-4 3 2 5-6' },
   { path: 'laden', label: 'Laden', icon: 'M7 17h6a2 2 0 002-2V7l-3-3H7a2 2 0 00-2 2v9a2 2 0 002 2zM10 8l-2 4h4l-2 4M15 9h2a2 2 0 012 2v5a1.5 1.5 0 003 0V9l-3-3' },
   { path: 'finanzen', label: 'Finanzen', icon: 'M17 6.5A7 7 0 1017 17.5M4 10h9M4 14h9' },
-  { path: 'ereignisse', label: 'Ereignisse', icon: 'M12 8v5M12 16.5v.5M10.3 3.9L2.5 17.5A2 2 0 004.2 20.5h15.6a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z' },
-  { path: 'einstellungen', label: 'Einstellungen', icon: 'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z' },
+  { path: 'ereignisse', label: 'Ereignisse', icon: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01' },
+  { path: 'einstellungen', label: 'Einstellungen', short: 'Optionen', icon: 'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z' },
 ]
 
 export function NavIcon({ d, size = 22 }) {
@@ -64,7 +64,12 @@ function App() {
     <>
       <header class="app-header">
         <a class="app-brand" href="#/uebersicht" aria-label="Helio, Übersicht">
-          <img src="/icon.svg" alt="" width="30" height="30" />
+          {/* the ring sun without its app-icon tile, so it looks the same on both themes */}
+          <svg viewBox="12 12 40 40" width="28" height="28" aria-hidden="true" class="brand-mark">
+            <circle cx="32" cy="32" r="17" fill="none" stroke="var(--surface-3)" stroke-width="5" />
+            <path d="M15 32a17 17 0 0 1 29.02-12.02" fill="none" stroke="var(--c-pv)" stroke-width="5" stroke-linecap="round" />
+            <circle cx="32" cy="32" r="5" fill="var(--header-text)" />
+          </svg>
           <span>Helio</span>
         </a>
         <div class="app-site">
@@ -112,7 +117,7 @@ function App() {
         {ROUTES.map((r) => (
           <a href={`#/${r.path}`} class={r.path === page.path ? 'active' : ''} aria-label={r.label} aria-current={r.path === page.path ? 'page' : undefined}>
             <NavIcon d={r.icon} size={22} />
-            <span>{r.label}</span>
+            <span>{r.short || r.label}</span>
           </a>
         ))}
       </nav>

@@ -34,20 +34,20 @@ def test_accumulator_books_five_minute_rows_and_days():
     assert db.one("SELECT energy_wh FROM inverter_daily")["energy_wh"] > 245
 
 
-def test_day_counters_lift_generation_never_lower():
-    from helio.energy import apply_day_counters
+
+
+def test_unwritten_interval_counts_on_every_page():
+    from zoneinfo import ZoneInfo
+    from helio.stats import Stats
     db = Database(":memory:")
-    db.execute("INSERT INTO daily (day, pv_wh, bat_discharge_wh, source) VALUES ('2026-11-28', 300, 1000, 'live')")
-    db.execute("INSERT INTO inverter_daily (day, device, energy_wh, source) VALUES ('2026-11-28', 'sb30', 100, 'live')")
-    db.execute("INSERT INTO inverter_daily (day, device, energy_wh, source) VALUES ('2026-11-28', 'stp', 200, 'live')")
-    # started in the evening: the inverters know the whole day, the app only its last hours
-    assert apply_day_counters(db, "2026-11-28", {"sb30": (5500, False), "stp": (10300, True), "off": (None, False)})
-    inv = {r["device"]: r["energy_wh"] for r in db.query("SELECT device, energy_wh FROM inverter_daily")}
-    # hybrid: its AC day counter includes battery output from before the start, not used
-    assert inv == {"sb30": 5500, "stp": 200}
-    assert db.one("SELECT pv_wh FROM daily")["pv_wh"] == 5700
-    # lower counters (e.g. reset) never reduce what was booked
-    assert not apply_day_counters(db, "2026-11-28", {"sb30": (10, False)})
-    assert db.one("SELECT pv_wh FROM daily")["pv_wh"] == 5700
-    # at night a hybrid's counter (battery output only) never shows up as generation
-    assert not apply_day_counters(db, "2026-11-28", {"stp": (900, True)})
+    db.execute("INSERT INTO daily (day, pv_wh, load_wh, source) VALUES ('2026-11-29', 100, 50, 'live')")
+    st = Stats(db, ZoneInfo("Europe/Berlin"), lambda: {"feedin_ct": 8, "import_ct": 35, "import_mode": "fixed", "dynamic_surcharge_ct": 0, "vat_percent": 19})
+    st.live_extra = lambda: ("2026-11-29", {"pv_wh": 10.0, "load_wh": 5.0})
+    day = st.day("2026-11-29")["totals"]
+    month = st.month("2026-11")["totals"]
+    year = st.year(2026)["totals"]
+    assert day["pv_wh"] == month["pv_wh"] == year["pv_wh"] == 110
+    assert month["load_wh"] == 55
+    # a day without a written row yet still shows up
+    st.live_extra = lambda: ("2026-11-30", {"pv_wh": 7.0})
+    assert st.month("2026-11")["totals"]["pv_wh"] == 107

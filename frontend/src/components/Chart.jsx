@@ -44,7 +44,7 @@ export function baseOption(extra = {}) {
     textStyle: { fontFamily: "'Jost Variable', system-ui, sans-serif", color: t.text },
     // the legend wraps instead of paging, so no series hides behind "1/3" on a phone
     grid: { left: 8, right: 12, top: window.innerWidth < 520 ? 92 : 56, bottom: 8, containLabel: true },
-    legend: { top: 0, left: 0, right: 0, textStyle: { color: t.text, fontSize: 12 }, itemWidth: 12, itemHeight: 8, icon: 'roundRect', type: 'plain' },
+    legend: { top: 0, left: 0, right: 0, textStyle: { color: t.text, fontSize: 12 }, itemWidth: 12, itemHeight: 8, icon: 'roundRect', type: 'plain', inactiveColor: t.surface3 },
     tooltip: {
       trigger: 'axis',
       backgroundColor: t.tooltipBg,
@@ -57,11 +57,17 @@ export function baseOption(extra = {}) {
   }
 }
 
+/** Axis unit name; on a phone the wrapped legend would sit on it, so it moves into the tooltip. */
+export function unitName(u) {
+  return window.innerWidth < 520 ? '' : u
+}
+
 export function axisStyle(t) {
   return {
     axisLine: { lineStyle: { color: t.grid } },
     axisTick: { show: false },
-    axisLabel: { color: t.text, fontSize: 11 },
+    // German number format on value axes ("0,5"); category and time labels pass through
+    axisLabel: { color: t.text, fontSize: 11, formatter: (v) => (typeof v === 'number' ? v.toLocaleString('de-DE') : v) },
     splitLine: { lineStyle: { color: t.grid } },
   }
 }

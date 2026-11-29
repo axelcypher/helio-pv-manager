@@ -38,11 +38,14 @@ export function Charging({ live }) {
 
   if (!s) return error ? <Notice kind="error">{error}</Notice> : <div class="skeleton" style={{ height: 400 }} />
   const perAmp = s.voltage * s.phases
+  // nothing to steer: no wallbox set up, or control switched off for this installation
+  const locked = !wb || !data?.control_enabled
+  const lockText = !wb ? 'Die Wallbox ist noch nicht eingerichtet.' : 'Die Ladesteuerung ist abgeschaltet.'
   return (
     <div class="grid charging">
       <Card title="Wallbox" class="span-2">
         <div class="wallbox-head">
-          <div class={`state-pill big ${wb?.charging ? 'charging' : wb?.plugged ? 'plugged' : ''}`}>{wb ? wb.state_text : 'Nicht erreichbar'}</div>
+          <div class={`state-pill big ${wb?.charging ? 'charging' : wb?.plugged ? 'plugged' : ''}`}>{wb ? wb.state_text : 'Noch nicht eingerichtet'}</div>
           <div class="muted">{ctl?.reason}</div>
         </div>
         <div class="stat-grid wide">
@@ -54,13 +57,14 @@ export function Charging({ live }) {
         {ctl?.fallback_detected && <Notice kind="warn">Die Wallbox lädt gerade nach ihrer eigenen Einstellung (Rückfallbetrieb) und folgt der App nicht. Das ist sicher: das Auto lädt wie ohne Helio.</Notice>}
         {ctl?.storage_hold && !ctl?.storage_error && <Notice>Die Batterie ist gerade gesperrt, damit sie nicht ins Auto entlädt.</Notice>}
         {ctl?.storage_error && <Notice kind="warn">{ctl.storage_error}. Die App versucht es weiter.</Notice>}
-        {!data?.control_enabled && <Notice kind="warn">Die Ladesteuerung ist abgeschaltet, Helio zeigt nur an. Die Wallbox lädt wie ohne App.</Notice>}
+        {locked && <Notice>{lockText} Helio zeigt nur an, die Wallbox lädt wie bisher.</Notice>}
         {data?.control_enabled && !s.fallback_verified && (
           <Notice kind="warn">Sicherheitsmodus: Solange nicht geprüft ist, dass die Wallbox ohne Helio von selbst weiterlädt, pausiert die App das Auto nie, sondern lädt mindestens langsam. „Aus“ ist bis dahin gesperrt. Prüfen unter „Für Fachleute → Tests an der Wallbox → Rückfallverhalten testen“.</Notice>
         )}
       </Card>
 
-      <Card title="Lademodus" class="span-2">
+      <Card title="Lademodus" class="span-2" subtitle={locked ? 'gesperrt, solange nichts zu steuern ist' : undefined}>
+        <fieldset class="plain" disabled={locked}>
         <div class="modes">
           {Object.entries(MODE_INFO).map(([key, m]) => (
             <button type="button" class={`mode ${s.mode === key ? 'active' : ''} mode-${key}`} disabled={key === 'off' && !s.fallback_verified && s.mode !== 'off'}
@@ -70,10 +74,15 @@ export function Charging({ live }) {
             </button>
           ))}
         </div>
+        </fieldset>
       </Card>
       {msg && <div class="toast" role="alert">{msg}</div>}
 
       <Card title="Batterie und Auto">
+        {data?.storage_control_supported === false && (
+          <p class="lead-note">Helio kann die Batterie an diesem Wechselrichter nicht sperren. Ob sie beim Laden des Autos mitliefert, entscheidet der Wechselrichter. Die Einstellungen hier steuern nur, wann der Sonnen-Überschuss ins Auto geht.</p>
+        )}
+        <fieldset class="plain" disabled={locked}>
         <Toggle checked={s.battery_for_car} onChange={(v) => save({ battery_for_car: v })} label="Batterie darf das Auto mitladen" />
         <Field label={`Batterie nur bis ${s.battery_min_soc} % entladen`} hint="Darunter bleibt der Rest fürs Haus (Abend, Nacht).">
           <input type="range" min="10" max="100" step="5" value={s.battery_min_soc} disabled={!s.battery_for_car}
@@ -86,16 +95,20 @@ export function Charging({ live }) {
             onChange={(e) => save({ battery_priority_soc: Number(e.currentTarget.value) })} />
         </Field>
         {data?.storage_control_supported === false ? (
-          <div class="muted small">Die Batterie hängt am Hybrid-Wechselrichter (Sunny Tripower SE). Dort würde eine Sperre auch dessen Solarstrom abschalten, deshalb sperrt Helio sie nicht aktiv. Ob die Batterie ins Auto entlädt, regelt dann der Wechselrichter selbst; die Einstellungen oben gelten für den Überschuss.</div>
+          <details class="expert"><summary>Für Fachleute</summary>
+            <p class="muted small">Die Batterie hängt am Hybrid-Wechselrichter (Sunny Tripower SE). Eine Sperre über die externe Sollwertvorgabe würde auch dessen Solarstrom begrenzen, deshalb nutzt Helio sie dort nicht.</p>
+          </details>
         ) : (
           <>
             <Toggle checked={s.storage_control} onChange={(v) => save({ storage_control: v })} label="Batterie aktiv sperren, wenn sie nicht ins Auto entladen darf" />
             <div class="muted small">Am echten Gerät erst nach einem kurzen Test einschalten.</div>
           </>
         )}
+        </fieldset>
       </Card>
 
       <Card title="Ladestrom">
+        <fieldset class="plain" disabled={locked}>
         <div class="muted small">{num(s.min_a)} A × {s.phases} Phase{s.phases > 1 ? 'n' : ''} = {power(s.min_a * perAmp)} Mindestleistung, höchstens {power(s.max_a * perAmp)}.</div>
         <details class="expert">
         <summary>Für Fachleute</summary>
@@ -111,16 +124,17 @@ export function Charging({ live }) {
           <Field label="Wartezeit vor der Pause (s)" hint="gegen kurze Wolken"><DecimalInput min={0} max={3600} value={s.stop_delay_s} onCommit={saveNum('stop_delay_s')} /></Field>
         </div>
         </details>
+        </fieldset>
       </Card>
 
       <Card title="Ausfallsicherheit" class="span-2">
-        <p class="muted">Fällt Helio aus, lädt die Wallbox weiter wie bisher. {s.fallback_verified ? 'Der Rückfalltest ist bestanden.' : 'Der Rückfalltest steht noch aus, deshalb pausiert die App nie.'}</p>
+        <p class="lead-note">Fällt Helio aus, lädt das Auto weiter wie bisher. {s.fallback_verified && s.timeout_safe ? 'An dieser Wallbox geprüft.' : 'Noch nicht an der Wallbox geprüft. Bis dahin hält Helio das Auto nie an.'}</p>
+        <details class="expert">
+          <summary>Für Fachleute</summary>
         <ul class="checks small">
           <li class={s.timeout_safe === true ? 'ok' : s.timeout_safe === false ? 'bad' : ''}>Lädt nach einem Verbindungsabbruch weiter: {s.timeout_safe === true ? 'ja' : s.timeout_safe === false ? 'nein, deshalb wartet die Wallbox so lange wie möglich (rund 18 Stunden) auf die App' : 'noch nicht geprüft; bis dahin wartet die Wallbox rund 18 Stunden auf die App, bevor sie ihr eigenes Verhalten nutzt'}</li>
           <li class={s.fallback_verified ? 'ok' : ''}>Lädt aus einer Pause von selbst wieder: {s.fallback_verified ? 'ja' : 'noch nicht bestätigt'}</li>
         </ul>
-        <details class="expert">
-          <summary>Für Fachleute</summary>
           <p class="muted small">Die App stoppt nie eine Ladesitzung, sie pausiert nur mit einer Stromgrenze unter 6 A (und das erst nach bestandenem Rückfalltest). Ohne Auto und bei jedem Beenden schreibt sie den Rückfallstrom. Sie setzt den Kommunikations-Timeout der Wallbox und schreibt die Vorgabe regelmäßig neu.</p>
           <div class="form-grid">
             <Field label="Rückfallstrom (A)" hint="Was die Wallbox ohne App nutzt, 6 bis 32"><DecimalInput min={6} max={32} value={s.fallback_a} onCommit={saveNum('fallback_a')} /></Field>

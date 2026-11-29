@@ -38,6 +38,46 @@ class Stats:
         self.zone = zone
         self.get_tariff = get_tariff
         self._orientation: tuple[tuple[int, int], dict] | None = None
+        # returns (day, energies) of the interval not written yet, or None (set by the engine)
+        self.live_extra = None
+
+    def _extra(self) -> tuple[str, dict[str, float]] | None:
+        try:
+            return self.live_extra() if self.live_extra else None
+        except Exception:
+            return None
+
+    def _with_extra(self, rows: list[dict[str, Any]], first: str, last_excl: str) -> list[dict[str, Any]]:
+        """Daily rows with the unwritten interval added to its day, so today, this month and
+        this year show the same energy as the live view."""
+        extra = self._extra()
+        if not extra or not (first <= extra[0] < last_excl):
+            return rows
+        day, e = extra
+        out, found = [], False
+        for r in rows:
+            if r["day"] == day:
+                r = {**r, **{f: (r.get(f) or 0.0) + v for f, v in e.items()}}
+                found = True
+            out.append(r)
+        if not found:
+            out.append({"day": day, "pv_peak_w": None, "soc_min": None, "soc_max": None, "source": "live", **e})
+            out.sort(key=lambda r: r["day"])
+        return out
+
+    def counting_since(self, day: str) -> int | None:
+        """Start of the first five-minute row of a day that Helio did not record from
+        midnight on (first start, outage); None when the day is complete or imported."""
+        start, end = day_bounds(day, self.zone)
+        row = self.db.one("SELECT MIN(ts) AS t FROM samples WHERE ts >= ? AND ts < ?", (start, end))
+        daily = self.db.one("SELECT source FROM daily WHERE day=?", (day,))
+        if daily and daily["source"] in ("import", "import_month"):
+            return None
+        first = row["t"] if row and row["t"] is not None else None
+        if first is None:
+            extra = self._extra()
+            return int(time.time()) if extra and extra[0] == day else None
+        return first if first - start > 15 * 60 else None
 
     # --- euro ---------------------------------------------------------------------------
     def _prices(self, start: int, end: int) -> tuple[list[int], list[float]]:
@@ -115,7 +155,8 @@ class Stats:
         ):
             inputs.setdefault(r["input"], []).append([r["ts"], r["power_w"], r["energy_wh"]])
         daily = self.db.one("SELECT * FROM daily WHERE day=?", (day,))
-        totals = {f: (daily or {}).get(f, 0.0) for f in ENERGY_FIELDS}
+        merged = self._with_extra([daily] if daily else [], day, day + "~")
+        totals = {f: round((merged[0] if merged else {}).get(f) or 0.0, 1) for f in ENERGY_FIELDS}
         stamps, prices = self._prices(start, end)
         return {
             "period": "day",
@@ -133,6 +174,7 @@ class Stats:
             "finance": self.finance(start, end, [daily] if daily else []),
             "prices": [[t, p] for t, p in zip(stamps, prices) if start <= t < end],
             "source": (daily or {}).get("source"),
+            "counting_since": self.counting_since(day),
         }
 
     def _inverter_totals(self, where: str, params: tuple) -> dict[str, float]:
@@ -197,7 +239,8 @@ class Stats:
         return out
 
     def _range(self, first: str, last_excl: str, group: str, label) -> dict[str, Any]:
-        rows = self.db.query("SELECT * FROM daily WHERE day >= ? AND day < ? ORDER BY day", (first, last_excl))
+        stored = self.db.query("SELECT * FROM daily WHERE day >= ? AND day < ? ORDER BY day", (first, last_excl))
+        rows = self._with_extra(stored, first, last_excl)
         groups: dict[str, list] = {}
         for r in rows:
             groups.setdefault(group_key(r["day"], group), []).append(r)
@@ -207,7 +250,7 @@ class Stats:
             b_start, b_end = self._bucket_bounds(key, group)
             buckets.append({
                 "key": key, "label": label(key), **t, "pv_peak_w": max((r["pv_peak_w"] or 0) for r in rs), "days": len(rs), **kpis(t),
-                "finance": self.finance(b_start, b_end, rs),
+                "finance": self.finance(b_start, b_end, [r for r in stored if group_key(r["day"], group) == key]),
             })
         inv: dict[str, dict[str, float]] = {}
         for r in self.db.query("SELECT day, device, energy_wh FROM inverter_daily WHERE day >= ? AND day < ?", (first, last_excl)):
@@ -232,7 +275,7 @@ class Stats:
             "input_totals": self._input_totals("day >= ? AND day < ?", (first, last_excl)),
             "totals": totals,
             "kpi": kpis(totals),
-            "finance": self.finance(start, end, rows),
+            "finance": self.finance(start, end, stored),
             "peak_w": max((r["pv_peak_w"] or 0) for r in rows) if rows else None,
         }
 

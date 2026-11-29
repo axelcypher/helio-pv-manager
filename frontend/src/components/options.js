@@ -1,4 +1,4 @@
-import { baseOption, axisStyle, COLORS } from './Chart'
+import { baseOption, axisStyle, unitName, COLORS } from './Chart'
 import { num } from '../format'
 
 const kw = (v) => (v == null ? null : Math.round(v) / 1000)
@@ -9,6 +9,7 @@ export function dayOption(day, { compact = false } = {}) {
   const t = o._theme
   const pts = day?.points || []
   const x = (p) => p.ts * 1000
+  const hasEv = pts.some((p) => (p.ev_w || 0) > 50)
   const series = [
     { name: 'Erzeugung', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.35 }, lineStyle: { width: 1.5 }, color: COLORS.pv, data: pts.map((p) => [x(p), kw(p.pv_w)]) },
     { name: 'Verbrauch', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 2 }, color: t.load, data: pts.map((p) => [x(p), kw(p.load_w)]) },
@@ -16,13 +17,14 @@ export function dayOption(day, { compact = false } = {}) {
     { name: 'Einspeisung', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5, type: 'dashed' }, color: COLORS.export, data: pts.map((p) => [x(p), kw(p.export_w)]) },
     { name: 'Batterie laden', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.charge, data: pts.map((p) => [x(p), kw(p.bat_charge_w || 0)]) },
     { name: 'Batterie entladen', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.15 }, lineStyle: { width: 1.5 }, color: COLORS.discharge, data: pts.map((p) => [x(p), kw(p.bat_discharge_w || 0)]) },
-    { name: 'Auto', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.ev, data: pts.map((p) => [x(p), kw(p.ev_w)]) },
+    ...(hasEv ? [{ name: 'Auto', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.ev, data: pts.map((p) => [x(p), kw(p.ev_w)]) }] : []),
     { name: 'Ladezustand', type: 'line', yAxisIndex: 1, smooth: 0.3, showSymbol: false, lineStyle: { width: 2, type: 'dashed' }, color: t.soc, data: pts.map((p) => [x(p), p.soc]) },
   ]
   const start = day?.key ? new Date(day.key + 'T00:00:00').getTime() : undefined
   return {
     ...o,
-    legend: { ...o.legend, show: !compact || window.innerWidth > 520, selected: { 'Batterie laden': false, 'Batterie entladen': false, Auto: pts.some((p) => (p.ev_w || 0) > 50) } },
+    // every series in its energy colour; the car only when it charged that day
+    legend: { ...o.legend, data: series.filter((s) => s.name !== 'Auto' || hasEv).map((s) => s.name), textStyle: { ...o.legend.textStyle, fontSize: compact && window.innerWidth < 520 ? 11 : 12 } },
     tooltip: {
       ...o.tooltip,
       valueFormatter: undefined,
@@ -40,8 +42,8 @@ export function dayOption(day, { compact = false } = {}) {
     xAxis: { type: 'time', min: start, max: start ? start + 86400000 : undefined, ...axisStyle(t), splitLine: { show: false },
       axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
     yAxis: [
-      { type: 'value', name: 'kW', nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
-      { type: 'value', name: '%', min: 0, max: 100, nameTextStyle: { color: t.text }, ...axisStyle(t), splitLine: { show: false } },
+      { type: 'value', name: unitName('kW'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+      { type: 'value', name: unitName('%'), min: 0, max: 100, nameTextStyle: { color: t.text }, ...axisStyle(t), splitLine: { show: false } },
     ],
     series,
   }
@@ -65,7 +67,7 @@ export function periodOption(data) {
     ...o,
     tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 1)} kWh` },
     xAxis: { type: 'category', data: labels, ...axisStyle(t), splitLine: { show: false } },
-    yAxis: { type: 'value', name: 'kWh', nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    yAxis: { type: 'value', name: unitName('kWh'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
     series: series.map((s) => (s.type === 'bar' ? { ...s, barMaxWidth: 26, itemStyle: { borderRadius: s.stack === 'pv' && s.name === 'Einspeisung' || s.name === 'Netzbezug' ? [4, 4, 0, 0] : 0 } } : s)),
   }
 }
@@ -84,7 +86,7 @@ export function inverterDayOption(day, names) {
     tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 2)} kW` },
     xAxis: { type: 'time', min: start, max: start ? start + 86400000 : undefined, ...axisStyle(t), splitLine: { show: false },
       axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
-    yAxis: { type: 'value', name: 'kW', nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    yAxis: { type: 'value', name: unitName('kW'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
     series,
   }
 }
@@ -102,7 +104,7 @@ export function inverterPeriodOption(data, names) {
     ...o,
     tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 1)} kWh` },
     xAxis: { type: 'category', data: labels, ...axisStyle(t), splitLine: { show: false } },
-    yAxis: { type: 'value', name: 'kWh', nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    yAxis: { type: 'value', name: unitName('kWh'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
     series,
   }
 }
@@ -116,7 +118,7 @@ export function priceOption(prices, tariffCt) {
     tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 2)} ct/kWh` },
     xAxis: { type: 'time', ...axisStyle(t), splitLine: { show: false },
       axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
-    yAxis: { type: 'value', name: 'ct/kWh', nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    yAxis: { type: 'value', name: unitName('ct/kWh'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
     series: [{ name: 'Börsenpreis', type: 'line', step: 'start', showSymbol: false, color: COLORS.price, areaStyle: { opacity: 0.15 },
       data: (prices || []).map(([ts, eur]) => [ts * 1000, Math.round(eur) / 10]) }],
   }

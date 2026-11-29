@@ -173,11 +173,10 @@ function Devices({ devices, meta, live, save }) {
           return (
             <div class="device-row">
               <div class="device-row-head">
-                <span class={`dot ${st?.online ? 'ok' : 'off'}`} />
+                <span class={`dot ${!d.enabled ? '' : st?.online ? 'ok' : 'off'}`} title={!d.enabled ? 'ausgeschaltet' : st?.online ? 'erreichbar' : 'nicht erreichbar'} />
                 <input class="inline-input" value={d.name} aria-label="Name" onInput={(e) => upd(i, { name: e.currentTarget.value })} />
                 <span class="muted small">{meta.device_kinds[d.kind]}</span>
-                <Toggle checked={d.enabled} onChange={(v) => upd(i, { enabled: v })} label="aktiv" />
-                <button class="btn ghost small" onClick={() => confirm(`${d.name} entfernen?`) && setRows(rows.filter((_, j) => j !== i))}>Entfernen</button>
+                <Toggle checked={d.enabled} onChange={(v) => upd(i, { enabled: v })} label={d.enabled ? 'an' : 'aus'} />
               </div>
               {st?.online && <div class="muted small">Erreichbar, zuletzt {ago(st.last_ok)}</div>}
               {st && !st.online && st.last_error && <div class="muted small">Nicht erreichbar. Letzter Fehler: {st.last_error}</div>}
@@ -207,17 +206,20 @@ function Devices({ devices, meta, live, save }) {
               {writable && (
                 <Toggle checked={!!d.allow_writes} onChange={(v) => upd(i, { allow_writes: v })} label="Helio darf an dieses Gerät schreiben (steuern)" />
               )}
+              <button class="btn link small" onClick={() => confirm(`${d.name} entfernen?`) && setRows(rows.filter((_, j) => j !== i))}>Gerät entfernen</button>
               </details>
             </div>
           )
         })}
       </div>
       <div class="btn-row">
-        <button class="btn primary" onClick={() => save('devices', rows)}>Geräte speichern</button>
         <select value={kind} onChange={(e) => setKind(e.currentTarget.value)} aria-label="Gerätetyp" style={{ width: 'auto' }}>
           {Object.entries(meta.device_kinds).map(([k, label]) => <option value={k}>{label}</option>)}
         </select>
         <button class="btn ghost" onClick={add}>Gerät hinzufügen</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn primary" onClick={() => save('devices', rows)}>Geräte speichern</button>
       </div>
       <p class="muted small">Netzbezug und Einspeisung kommen vom ersten Gerät, das sie liefert: Sunny Boy mit Netzwerten, dann Home Manager (Speedwire), dann Batteriespeicher. Steuern darf Helio ein Gerät nur, wenn es hier freigegeben ist.</p>
     </Card>
