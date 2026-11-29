@@ -43,8 +43,11 @@ def test_day_counters_lift_generation_never_lower():
     # started in the evening: the inverters know the whole day, the app only its last hours
     assert apply_day_counters(db, "2026-11-28", {"sb30": (5500, False), "stp": (10300, True), "off": (None, False)})
     inv = {r["device"]: r["energy_wh"] for r in db.query("SELECT device, energy_wh FROM inverter_daily")}
-    assert inv == {"sb30": 5500, "stp": 9300}  # hybrid: AC day yield minus measured battery discharge
-    assert db.one("SELECT pv_wh FROM daily")["pv_wh"] == 14800
+    # hybrid: its AC day counter includes battery output from before the start, not used
+    assert inv == {"sb30": 5500, "stp": 200}
+    assert db.one("SELECT pv_wh FROM daily")["pv_wh"] == 5700
     # lower counters (e.g. reset) never reduce what was booked
     assert not apply_day_counters(db, "2026-11-28", {"sb30": (10, False)})
-    assert db.one("SELECT pv_wh FROM daily")["pv_wh"] == 14800
+    assert db.one("SELECT pv_wh FROM daily")["pv_wh"] == 5700
+    # at night a hybrid's counter (battery output only) never shows up as generation
+    assert not apply_day_counters(db, "2026-11-28", {"stp": (900, True)})

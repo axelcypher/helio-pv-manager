@@ -282,8 +282,9 @@ def apply_day_counters(db: Database, day: str, counters: dict[str, tuple[float |
 
     The app only integrates energy from the moment it runs; whatever the inverters produced
     before that (first start, restart, outage) is missing from its own sums. A plain inverter's
-    day counter is its PV yield; a hybrid's counts its AC output, battery included, so the
-    battery energy measured today is taken off. Values are only ever raised, never lowered."""
+    day counter is its PV yield. A hybrid's counts its AC output with the battery included, and
+    the battery discharge before the app started is unknown, so its counter is not used (at
+    night it would book the battery as solar). Values are only ever raised, never lowered."""
     row = db.one("SELECT pv_wh, bat_discharge_wh FROM daily WHERE day=?", (day,))
     if not row:
         return False
@@ -292,7 +293,7 @@ def apply_day_counters(db: Database, day: str, counters: dict[str, tuple[float |
         if wh is None or wh < 0:
             continue
         if hybrid:
-            wh = max(0.0, wh - (row["bat_discharge_wh"] or 0.0))
+            continue
         cur = db.one("SELECT energy_wh FROM inverter_daily WHERE day=? AND device=?", (day, dev))
         if cur is None or (cur["energy_wh"] or 0.0) < wh - 1:
             db.execute(
