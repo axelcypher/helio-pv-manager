@@ -102,7 +102,7 @@ export function Overview({ live, site }) {
             <SplitBar format={(v) => kwh(v)} parts={[
               { label: 'direkt genutzt', value: directPv, color: COLORS.pv },
               { label: 'in Batterie', value: t.bat_charge_wh, color: COLORS.charge },
-              { label: 'eingespeist', value: t.export_wh, color: COLORS.export },
+              { label: 'eingespeist', value: Math.min(t.export_wh || 0, t.pv_wh || 0), color: COLORS.export },
             ]} />
           </div>
           <div class="c-6">

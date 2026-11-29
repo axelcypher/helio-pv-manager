@@ -3,6 +3,17 @@ import { num } from '../format'
 
 const kw = (v) => (v == null ? null : Math.round(v) / 1000)
 
+/** Points with a break wherever Helio did not record (more than 15 minutes between rows),
+ *  so a line does not bridge an outage. */
+function gapped(pts, get) {
+  const out = []
+  pts.forEach((p, i) => {
+    if (i && p.ts - pts[i - 1].ts > 900) out.push([(pts[i - 1].ts + 300) * 1000, null])
+    out.push([p.ts * 1000, get(p)])
+  })
+  return out
+}
+
 /** Day chart in the style of the Sunny Portal: PV area, consumption line, battery and grid, SoC. */
 export function dayOption(day, { compact = false } = {}) {
   const o = baseOption()
@@ -11,14 +22,14 @@ export function dayOption(day, { compact = false } = {}) {
   const x = (p) => p.ts * 1000
   const hasEv = pts.some((p) => (p.ev_w || 0) > 50)
   const series = [
-    { name: 'Erzeugung', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.35 }, lineStyle: { width: 1.5 }, color: COLORS.pv, data: pts.map((p) => [x(p), kw(p.pv_w)]) },
-    { name: 'Verbrauch', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 2 }, color: t.load, data: pts.map((p) => [x(p), kw(p.load_w)]) },
-    { name: 'Netzbezug', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.18 }, lineStyle: { width: 1 }, color: COLORS.import, data: pts.map((p) => [x(p), kw(p.import_w)]) },
-    { name: 'Einspeisung', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5, type: 'dashed' }, color: COLORS.export, data: pts.map((p) => [x(p), kw(p.export_w)]) },
-    { name: 'Batterie laden', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.charge, data: pts.map((p) => [x(p), kw(p.bat_charge_w || 0)]) },
-    { name: 'Batterie entladen', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.15 }, lineStyle: { width: 1.5 }, color: COLORS.discharge, data: pts.map((p) => [x(p), kw(p.bat_discharge_w || 0)]) },
-    ...(hasEv ? [{ name: 'Auto', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.ev, data: pts.map((p) => [x(p), kw(p.ev_w)]) }] : []),
-    { name: 'Ladezustand', type: 'line', yAxisIndex: 1, smooth: 0.3, showSymbol: false, lineStyle: { width: 2, type: 'dashed' }, color: t.soc, data: pts.map((p) => [x(p), p.soc]) },
+    { name: 'Erzeugung', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.35 }, lineStyle: { width: 1.5 }, color: COLORS.pv, data: gapped(pts, (p) => kw(p.pv_w)) },
+    { name: 'Verbrauch', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 2 }, color: t.load, data: gapped(pts, (p) => kw(p.load_w)) },
+    { name: 'Netzbezug', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.18 }, lineStyle: { width: 1 }, color: COLORS.import, data: gapped(pts, (p) => kw(p.import_w)) },
+    { name: 'Einspeisung', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5, type: 'dashed' }, color: COLORS.export, data: gapped(pts, (p) => kw(p.export_w)) },
+    { name: 'Batterie laden', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.charge, data: gapped(pts, (p) => kw(p.bat_charge_w || 0)) },
+    { name: 'Batterie entladen', type: 'line', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.15 }, lineStyle: { width: 1.5 }, color: COLORS.discharge, data: gapped(pts, (p) => kw(p.bat_discharge_w || 0)) },
+    ...(hasEv ? [{ name: 'Auto', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5 }, color: COLORS.ev, data: gapped(pts, (p) => kw(p.ev_w)) }] : []),
+    { name: 'Ladezustand', type: 'line', yAxisIndex: 1, smooth: 0.3, showSymbol: false, lineStyle: { width: 2, type: 'dashed' }, color: t.soc, data: gapped(pts, (p) => p.soc) },
   ]
   const start = day?.key ? new Date(day.key + 'T00:00:00').getTime() : undefined
   return {

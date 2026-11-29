@@ -84,8 +84,10 @@ export function Ring({ value, label, color = 'var(--accent)' }) {
 }
 
 /** A horizontal stacked bar with labelled parts. */
-export function SplitBar({ parts, total, format }) {
-  const sum = total || parts.reduce((a, p) => a + Math.max(0, p.value || 0), 0)
+export function SplitBar({ parts, total, format, min = 50 }) {
+  // below a few watt-hours the shares are measuring noise: an empty bar, not a full colour
+  const raw = total || parts.reduce((a, p) => a + Math.max(0, p.value || 0), 0)
+  const sum = raw >= min ? raw : 0
   return (
     <div class="splitbar">
       <div class="splitbar-track">
