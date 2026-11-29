@@ -53,8 +53,8 @@ export function dayOption(day, { compact = false } = {}) {
     xAxis: { type: 'time', min: start, max: start ? start + 86400000 : undefined, ...axisStyle(t), splitLine: { show: false },
       axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
     yAxis: [
-      { type: 'value', name: unitName('kW'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
-      { type: 'value', name: unitName('%'), min: 0, max: 100, nameTextStyle: { color: t.text }, ...axisStyle(t), splitLine: { show: false } },
+      { type: 'value', name: unitName('kW'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t, 'kW') },
+      { type: 'value', name: unitName('%'), min: 0, max: 100, nameTextStyle: { color: t.text }, ...axisStyle(t, '%'), splitLine: { show: false } },
     ],
     series,
   }
@@ -78,7 +78,7 @@ export function periodOption(data) {
     ...o,
     tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 1)} kWh` },
     xAxis: { type: 'category', data: labels, ...axisStyle(t), splitLine: { show: false } },
-    yAxis: { type: 'value', name: unitName('kWh'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    yAxis: { type: 'value', name: unitName('kWh'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t, 'kWh') },
     series: series.map((s) => (s.type === 'bar' ? { ...s, barMaxWidth: 26, itemStyle: { borderRadius: s.stack === 'pv' && s.name === 'Einspeisung' || s.name === 'Netzbezug' ? [4, 4, 0, 0] : 0 } } : s)),
   }
 }
@@ -97,7 +97,7 @@ export function inverterDayOption(day, names) {
     tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 2)} kW` },
     xAxis: { type: 'time', min: start, max: start ? start + 86400000 : undefined, ...axisStyle(t), splitLine: { show: false },
       axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
-    yAxis: { type: 'value', name: unitName('kW'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    yAxis: { type: 'value', name: unitName('kW'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t, 'kW') },
     series,
   }
 }
@@ -115,7 +115,7 @@ export function inverterPeriodOption(data, names) {
     ...o,
     tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 1)} kWh` },
     xAxis: { type: 'category', data: labels, ...axisStyle(t), splitLine: { show: false } },
-    yAxis: { type: 'value', name: unitName('kWh'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    yAxis: { type: 'value', name: unitName('kWh'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t, 'kWh') },
     series,
   }
 }
@@ -129,7 +129,7 @@ export function priceOption(prices, tariffCt) {
     tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 2)} ct/kWh` },
     xAxis: { type: 'time', ...axisStyle(t), splitLine: { show: false },
       axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
-    yAxis: { type: 'value', name: unitName('ct/kWh'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
+    yAxis: { type: 'value', name: unitName('ct/kWh'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t, 'ct/kWh') },
     series: [{ name: 'Börsenpreis', type: 'line', step: 'start', showSymbol: false, color: COLORS.price, areaStyle: { opacity: 0.15 },
       data: (prices || []).map(([ts, eur]) => [ts * 1000, Math.round(eur) / 10]) }],
   }

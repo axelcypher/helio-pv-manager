@@ -18,18 +18,25 @@ export function Finance({ params }) {
     const o = baseOption()
     const t = o._theme
     const fin = (b, k) => b.finance?.[k] ?? 0
+    // a month shows every day 1..N, so a short recording does not look like a full month
+    let buckets = data.buckets
+    if (p.period === 'month') {
+      const [y, m] = p.month.split('-').map(Number)
+      const byDay = Object.fromEntries(buckets.map((b) => [Number(b.key.slice(8, 10)), b]))
+      buckets = Array.from({ length: new Date(y, m, 0).getDate() }, (_, i) => byDay[i + 1] || { label: String(i + 1) })
+    }
     return {
       ...o,
       tooltip: { ...o.tooltip, valueFormatter: (v) => eur(v) },
-      xAxis: { type: 'category', data: data.buckets.map((b) => b.label), ...axisStyle(t), splitLine: { show: false } },
+      xAxis: { type: 'category', data: buckets.map((b) => b.label), ...axisStyle(t), splitLine: { show: false } },
       yAxis: { type: 'value', name: '€', nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t) },
       series: [
-        { name: 'Ersparnis', type: 'bar', stack: 'n', color: COLORS.pv, barMaxWidth: 26, data: data.buckets.map((b) => fin(b, 'savings_eur')) },
-        { name: 'Einspeisevergütung', type: 'bar', stack: 'n', color: COLORS.export, barMaxWidth: 26, data: data.buckets.map((b) => fin(b, 'feedin_revenue_eur')) },
-        { name: 'Kosten Netzbezug', type: 'bar', color: COLORS.import, barMaxWidth: 26, data: data.buckets.map((b) => fin(b, 'import_cost_eur')) },
+        { name: 'Ersparnis', type: 'bar', stack: 'n', color: COLORS.pv, barMaxWidth: 26, data: buckets.map((b) => fin(b, 'savings_eur')) },
+        { name: 'Einspeisevergütung', type: 'bar', stack: 'n', color: COLORS.export, barMaxWidth: 26, data: buckets.map((b) => fin(b, 'feedin_revenue_eur')) },
+        { name: 'Kosten Netzbezug', type: 'bar', color: COLORS.import, barMaxWidth: 26, data: buckets.map((b) => fin(b, 'import_cost_eur')) },
       ],
     }
-  }, [data])
+  }, [data, p.period, p.month])
 
   let priceNote = null
   if (tariff && f) {
@@ -43,8 +50,9 @@ export function Finance({ params }) {
       <PeriodNav p={p} />
       <h2 class="page-title">{p.title}</h2>
       {priceNote && (
-        <Notice kind={f?.estimated ? 'warn' : 'info'}>
-          {priceNote}{f?.estimated && <> Das sind Schätzwerte. <a href="#/einstellungen?s=tarif">Eigenen Tarif eintragen</a></>}
+        <Notice kind="info">
+          {f?.estimated ? <>Die Euro-Werte sind geschätzt. <a href="#/einstellungen?s=tarif">Eigenen Tarif eintragen</a></> : 'Gerechnet mit Ihrem Tarif.'}
+          <details class="plain-details"><summary>Wie gerechnet wird</summary>{priceNote}</details>
         </Notice>
       )}
       <div class="stat-grid wide">

@@ -139,7 +139,23 @@ class Engine:
             asyncio.create_task(self._daily_loop(), name="daily"),
         ]
 
+    def _recording_gap(self) -> tuple[str, str] | None:
+        """Last live sample before this start, if it lies more than 15 minutes back."""
+        from datetime import datetime
+        row = self.db.one("SELECT MAX(ts) AS ts FROM samples WHERE source=?", (self.source,))
+        last = row["ts"] if row else None
+        now = time.time()
+        if not last or now - last < 900:
+            return None
+        fmt = lambda ts: datetime.fromtimestamp(ts, self.zone).strftime("%d.%m. %H:%M")  # noqa: E731
+        return fmt(last + 300), fmt(now)
+
     async def stop(self) -> None:
+        if self.drivers:
+            try:
+                await self.event("info", "system", "Helio beendet", notify=False)
+            except Exception:  # noqa: BLE001 - shutting down regardless
+                pass
         for t in self.tasks:
             t.cancel()
         for t in self.tasks:
@@ -361,7 +377,11 @@ class Engine:
         if not getattr(self, "_start_logged", False) and self.drivers:
             self._start_logged = True
             online = sum(1 for d in self.drivers if d.state.online)
-            await self.event("info", "system", f"Helio gestartet, {online} von {len(self.drivers)} Geräten erreichbar", notify=False)
+            msg = f"Helio gestartet, {online} von {len(self.drivers)} Geräten erreichbar"
+            gap = self._recording_gap()
+            if gap:
+                msg += f". Keine Aufzeichnung von {gap[0]} bis {gap[1]}"
+            await self.event("info", "system", msg, notify=False)
         for d in self.drivers:
             st = d.state
             if st.online:

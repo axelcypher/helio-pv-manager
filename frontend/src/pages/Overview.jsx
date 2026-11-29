@@ -24,12 +24,12 @@ export function Overview({ live, site }) {
   const devices = live?.devices || []
   return (
     <div class="dash">
-      <Card title="Jetzt" class="c-12 hero" href="#/verlauf" subtitle={live ? `Stand ${new Date(live.ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr` : 'Warte auf Daten …'}>
+      <Card title="Jetzt" class="c-12 hero" href="#/verlauf" subtitle={live ? undefined : 'Warte auf Daten …'}>
         {day?.counting_since && <p class="notice small">Helio zählt heute erst seit {new Date(day.counting_since * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr. Die Tageswerte sind deshalb kleiner als beim Wechselrichter.</p>}
         <div class="flow-wrap">
           <EnergyFlow live={live} />
           <dl class="metric-list">
-            <Metric label="Autarkie heute" value={pct(t.autarky_rate)} sub="Verbrauch aus eigener Erzeugung" />
+            <Metric label="Autarkie heute" value={t.autarky_rate != null && t.autarky_rate > 0.99 && t.autarky_rate < 1 && (t.import_wh || 0) > 0 ? 'über 99 %' : pct(t.autarky_rate)} sub="Verbrauch ohne Netzstrom" />
             <Metric label="Eigenverbrauch heute" value={pct(t.self_consumption_rate)} sub="Erzeugung selbst genutzt" />
             <Metric label="Erzeugung heute" value={kwh(t.pv_wh)} color={COLORS.pv} />
             <Metric label="Verbrauch heute" value={kwh(t.load_wh)} color="var(--load)" sub={t.ev_wh ? `davon Auto ${kwh(t.ev_wh)}` : undefined} />
@@ -42,8 +42,8 @@ export function Overview({ live, site }) {
           <Gauge watts={live?.pv_w} kwp={kwp} />
           <div class="minis">
             <Mini label="Heute" total={energy(t.pv_wh)} data={day ? (day.points || []).map((p) => p.pv_w || 0) : null} kind="area" />
-            <Mini label="Aktueller Monat" total={energy(month?.totals?.pv_wh)} data={month ? (month.buckets || []).map((b) => b.pv_wh || 0) : null} unit="Tage" />
-            <Mini label="Aktuelles Jahr" total={energy(year?.totals?.pv_wh)} data={year ? (year.buckets || []).map((b) => b.pv_wh || 0) : null} unit="Monate" />
+            <Mini label="Aktueller Monat" total={energy(month?.totals?.pv_wh)} data={month ? (month.buckets || []).map((b) => b.pv_wh || 0) : null} unit="Tag" />
+            <Mini label="Aktuelles Jahr" total={energy(year?.totals?.pv_wh)} data={year ? (year.buckets || []).map((b) => b.pv_wh || 0) : null} unit="Monat" />
           </div>
         </div>
       </Card>
@@ -82,9 +82,9 @@ export function Overview({ live, site }) {
           </div>
           <div class="kpi-row" style={{ marginTop: 'var(--s4)' }}>
             <Kpi value={t.pv_wh != null ? `${num((t.pv_wh / 1000) * co2 / 1000, 1)} kg` : '–'} label="CO₂ vermieden heute" />
-            <Kpi value={totalPv != null ? `${num((totalPv / 1000) * co2 / 1e6, 2)} t` : '–'} label="gesamt" size="sm" align="right" />
+            <Kpi value={totalPv == null ? '–' : (totalPv / 1000) * co2 < 1e6 ? `${num((totalPv / 1000) * co2 / 1000, 0)} kg` : `${num((totalPv / 1000) * co2 / 1e6, 2)} t`} label="gesamt" size="sm" align="right" />
           </div>
-          <div class="faint small" style={{ marginTop: 'var(--s3)' }}>Ersparnis durch Eigenverbrauch plus Einspeisevergütung{day?.finance?.estimated ? ' (geschätzt)' : ''}; {num(co2)} g CO₂ je kWh Netzstrom</div>
+          <div class="faint small" style={{ marginTop: 'var(--s3)' }}>Gespart wird, wenn eigener Strom statt Netzstrom genutzt wird; dazu kommt die Vergütung für eingespeisten Strom{day?.finance?.estimated ? ' (geschätzt)' : ''}. CO₂: {num(co2)} g je kWh Netzstrom</div>
         </Card>
       <Card title="Anlage" class="c-3" href="#/einstellungen">
         <dl class="metric-list compact">
@@ -160,7 +160,7 @@ function Gauge({ watts, kwp }) {
       <text x="120" y="112" class="gauge-num">{n}<tspan class="gauge-unit" dx="4">{u}</tspan></text>
       <text x="120" y="146" class="gauge-caption">jetzt</text>
       <text x={120 - r} y="146" class="gauge-scale" text-anchor="middle">0</text>
-      <text x={120 + r} y="146" class="gauge-scale" text-anchor="middle">{num(max / 1000, 1)} kW</text>
+      <text x={120 + r} y="146" class="gauge-scale" text-anchor="middle">{num(max / 1000, 1)} kWp</text>
     </svg>
   )
 }
@@ -194,7 +194,7 @@ function Mini({ label, total, data, kind = 'bar', unit }) {
     <div class="mini">
       <div>
         {!data ? <div class="skeleton" style={{ height: 46 }} />
-          : sparse ? <div class="mini-empty faint small">{kind === 'bar' ? `Vergleich ab zwei ${unit}` : 'noch keine Erzeugung'}</div>
+          : sparse ? <div class="mini-empty faint small">{kind === 'bar' ? `Vergleich ab dem zweiten ${unit}` : 'noch keine Erzeugung'}</div>
           : <Chart option={option} height={46} />}
         <div class="mini-label">{label}</div>
       </div>

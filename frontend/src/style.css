@@ -42,7 +42,7 @@
   --c-ev: #a084ee;
   --c-home: #ededed;
   --load: #cfcfcf;
-  --soc-line: #7cc8ef;
+  --soc-line: #9a9a9a;
   --ok: #3cc491; --warn: #f2b632; --err: #e8596e;
   /* text-safe variants (contrast on the surfaces) */
   --pv-text: #f2b632; --ok-text: #4fd3a0; --warn-text: #f2b632; --err-text: #ff7d8f; --bat-text: #6cc0ec; --ev-text: #b9a3f5;
@@ -80,7 +80,7 @@
   --c-pv: #e9a40f;
   --c-home: #1a1a1a;
   --load: #404040;
-  --soc-line: #1678b0;
+  --soc-line: #6b6b6b;
   --pv-text: #8a5d00; --ok-text: #0b7a52; --warn-text: #8a5d00; --err-text: #c0263f; --bat-text: #0e6b9e; --ev-text: #6a43cf;
   color-scheme: light;
 }
@@ -407,7 +407,7 @@ tr:last-child td { border-bottom: 0; }
 .events { list-style: none; margin: 0; padding: 0; }
 .event { display: grid; grid-template-columns: 90px 1fr auto; gap: var(--s3); padding: var(--s3) var(--s1); border-bottom: 1px solid var(--line); align-items: baseline; }
 .event:last-child { border-bottom: 0; }
-.event-level { font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--bat-text); }
+.event-level { font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--text-3); }
 .event.warning .event-level { color: var(--warn-text); }
 .event.error .event-level { color: var(--err-text); }
 .event-time { font-size: var(--fs-sm); white-space: nowrap; color: var(--text-3); }
@@ -482,7 +482,7 @@ details.expert > summary { cursor: pointer; font-weight: var(--fw-semibold); pad
 @media (max-width: 640px) {
   .stack-table thead { display: none; }
   .stack-table, .stack-table tbody, .stack-table tr, .stack-table td { display: block; width: 100%; }
-  .stack-table tr { background: var(--surface-2); border-radius: var(--r); padding: var(--s3) var(--s4); margin-bottom: var(--s2); }
+  .stack-table tr { background: none; border-radius: 0; padding: var(--s3) 0; margin: 0; border-bottom: 1px solid var(--line); }
   .stack-table td { display: flex; justify-content: space-between; gap: var(--s3); border: 0; padding: 3px 0; white-space: normal; text-align: right; }
   .stack-table td::before { content: attr(data-label); color: var(--text-3); text-align: left; }
   .stack-table td.st-title { font-weight: var(--fw-medium); color: var(--text); text-align: left; padding-bottom: var(--s2); }
@@ -551,8 +551,6 @@ input[type='range']:disabled { opacity: 0.4; cursor: not-allowed; }
 .header-user .linklike { background: none; border: 0; padding: 0; font: inherit; color: var(--header-text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .mini-empty { height: 46px; display: flex; align-items: center; }
 fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
-fieldset.plain:disabled { opacity: 0.45; }
-fieldset.plain:disabled .mode.active { border-top-color: var(--line-strong); }
 .lead-note { font-size: var(--fs-md, 1rem); color: var(--text); margin: 0 0 var(--s4); line-height: 1.45; }
 .btn.link { background: none; border: 0; padding: 0; color: var(--text-2); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; margin-top: var(--s3); }
 .toolbar.scroll-x > * { flex: none; }
@@ -561,4 +559,23 @@ fieldset.plain:disabled .mode.active { border-top-color: var(--line-strong); }
 .device-row-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 10px; row-gap: 2px; }
 .device-row-head > .muted.small { grid-column: 2 / 3; grid-row: 2; }
 .device-row-head > .toggle { grid-column: 3; grid-row: 1; margin: 0; }
-fieldset.plain:disabled { opacity: 0.6; }
+/* locked controls stay readable: the lock is said once in words, not by fading everything */
+fieldset.plain:disabled .mode:disabled { opacity: 1; cursor: default; }
+fieldset.plain:disabled .mode:not(.active) .mode-title { color: var(--text-2); }
+fieldset.plain:disabled input[type='range']:disabled { opacity: 0.75; }
+fieldset.plain:disabled .toggle.disabled, fieldset.plain:disabled .toggle { opacity: 0.85; cursor: default; }
+.mode.active.mode-pv { border-top-color: var(--c-pv); }
+.mode.active.mode-minpv { border-top-color: var(--c-pv); }
+/* disclosures for experts are quiet: smaller and muted, below the content they belong to */
+details.expert > summary { font-weight: var(--fw-medium); font-size: var(--fs-sm); color: var(--text-2); }
+.device-row > .muted.small, .device-row > details { margin-left: 18px; }
+/* phone: tabs wrap instead of running off the screen */
+@media (max-width: 760px) {
+  .toolbar.scroll-x { overflow: visible; -webkit-mask-image: none; mask-image: none; }
+  .toolbar.scroll-x .segmented { flex-wrap: wrap; }
+  .bottombar a span { font-size: 10px; letter-spacing: -0.1px; text-overflow: clip; }
+}
+/* desktop: the header already shows the live state */
+@media (min-width: 761px) { .page-meta .live-pill { display: none; } }
+.plain-details { margin-top: 4px; font-size: var(--fs-sm); color: var(--text-2); }
+.plain-details > summary { cursor: pointer; }

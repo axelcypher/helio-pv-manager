@@ -26,6 +26,8 @@ export function History({ live, params }) {
   const k = data?.kpi || {}
   const f = data?.finance
   const hasData = (t.pv_wh || 0) + (t.load_wh || 0) > 0
+  // flat zero lines at night say nothing; one quiet line instead
+  const hasPv = (t.pv_wh || 0) >= 10
 
   return (
     <div class="stack">
@@ -72,11 +74,11 @@ export function History({ live, params }) {
       </div>
 
       <Card title="Dachflächen" href="#/einstellungen?s=daecher" subtitle={roofs && !roofs.configured ? 'noch nicht eingerichtet: je Wechselrichter-Eingang' : undefined}>
-        {roofData && hasData && Object.keys(roofData.inverters).length ? <Chart option={roof} height={260} /> : <Empty>Für diesen Zeitraum liegen keine Werte je Dachfläche vor. Sie werden seit dem Update mitgeschrieben.</Empty>}
+        {data && !hasPv ? <Empty>In diesem Zeitraum noch keine Erzeugung.</Empty> : roofData && Object.keys(roofData.inverters).length ? <Chart option={roof} height={260} /> : <Empty>Für diesen Zeitraum liegen keine Werte je Dachfläche vor.</Empty>}
       </Card>
 
       <Card title="Wechselrichter" subtitle={Object.entries(data?.inverter_totals || {}).map(([id, wh]) => `${names[id] || id}: ${kwh(wh)}`).join(' · ')}>
-        {data && hasData && Object.keys(data.inverters || {}).length ? <Chart option={inv} height={260} /> : <Empty>Keine Wechselrichter-Daten für diesen Zeitraum.</Empty>}
+        {data && !hasPv ? <Empty>In diesem Zeitraum noch keine Erzeugung.</Empty> : data && Object.keys(data.inverters || {}).length ? <Chart option={inv} height={260} /> : <Empty>Keine Wechselrichter-Daten für diesen Zeitraum.</Empty>}
       </Card>
 
       {period !== 'day' && data?.buckets?.length > 0 && (

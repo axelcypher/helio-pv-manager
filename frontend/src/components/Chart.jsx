@@ -13,8 +13,8 @@ export const COLORS = {
   import: '#e8596e',
   export: '#3cc491',
   charge: '#3fa7e0',
-  discharge: '#2f7fc4',
-  soc: '#7cc8ef',
+  discharge: '#3b62d6',
+  soc: '#9a9a9a',
   ev: '#a084ee',
   price: '#e98f4f',
   inv: ['#f2b632', '#2fb8a6', '#9b7cf0', '#ef7f5a', '#58a6f0', '#9fcf4a', '#e46aa7', '#c9a35a'],
@@ -57,17 +57,18 @@ export function baseOption(extra = {}) {
   }
 }
 
-/** Axis unit name; on a phone the wrapped legend would sit on it, so it moves into the tooltip. */
+/** Axis unit name; on a phone the wrapped legend would sit on it, so the unit moves into the axis labels (axisStyle). */
 export function unitName(u) {
   return window.innerWidth < 520 ? '' : u
 }
 
-export function axisStyle(t) {
+export function axisStyle(t, unit) {
+  const phone = unit && window.innerWidth < 520
   return {
     axisLine: { lineStyle: { color: t.grid } },
     axisTick: { show: false },
     // German number format on value axes ("0,5"); category and time labels pass through
-    axisLabel: { color: t.text, fontSize: 11, formatter: (v) => (typeof v === 'number' ? v.toLocaleString('de-DE') : v) },
+    axisLabel: { color: t.text, fontSize: 11, formatter: (v) => (typeof v === 'number' ? v.toLocaleString('de-DE') + (phone ? ` ${unit}` : '') : v) },
     splitLine: { lineStyle: { color: t.grid } },
   }
 }

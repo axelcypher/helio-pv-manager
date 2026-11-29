@@ -4,7 +4,7 @@ import { Card, Stat, Toggle, Field, Notice, DecimalInput } from '../components/u
 import { power, kwh, num, eur, dateTime, duration } from '../format'
 
 const MODE_INFO = {
-  pv: { title: 'Nur Sonnenstrom', text: 'Lädt nur, wenn die Sonne mehr liefert, als das Haus braucht.' },
+  pv: { title: 'Nur Sonnenstrom', text: 'Lädt nur, wenn die Sonne mehr liefert als das Haus braucht.' },
   minpv: { title: 'Sonne + etwas Netz', text: 'Lädt immer langsam, bei Sonne schneller.' },
   now: { title: 'Schnell laden', text: 'Volle Leistung, auch mit Netzstrom.' },
   off: { title: 'Aus', text: 'Das Auto lädt nicht.' },
@@ -80,20 +80,22 @@ export function Charging({ live }) {
 
       <Card title="Batterie und Auto">
         {data?.storage_control_supported === false && (
-          <p class="lead-note">Helio kann die Batterie an diesem Wechselrichter nicht sperren. Ob sie beim Laden des Autos mitliefert, entscheidet der Wechselrichter. Die Einstellungen hier steuern nur, wann der Sonnen-Überschuss ins Auto geht.</p>
+          <p class="lead-note">Helio stellt den Ladestrom so ein, dass er zur Sonne passt. Sperren kann Helio die Batterie an diesem Wechselrichter nicht: Lädt das Auto, kann der Wechselrichter auch Batteriestrom dazugeben.</p>
         )}
         <fieldset class="plain" disabled={locked}>
-        <Toggle checked={s.battery_for_car} onChange={(v) => save({ battery_for_car: v })} label="Batterie darf das Auto mitladen" />
-        <Field label={`Batterie nur bis ${s.battery_min_soc} % entladen`} hint="Darunter bleibt der Rest fürs Haus (Abend, Nacht).">
-          <input type="range" min="10" max="100" step="5" value={s.battery_min_soc} disabled={!s.battery_for_car}
-            onInput={(e) => setDraft({ ...s, battery_min_soc: Number(e.currentTarget.value) })}
-            onChange={(e) => save({ battery_min_soc: Number(e.currentTarget.value) })} />
-        </Field>
-        <Field label={`Batterie zuerst bis ${s.battery_priority_soc} % laden`} hint="Bis dahin geht der Überschuss erst in die Batterie, dann ins Auto.">
+        <Field label={`Sonnen-Überschuss geht erst ins Auto, wenn die Batterie über ${s.battery_priority_soc} % ist`} hint="Bis dahin lädt der Überschuss zuerst die Batterie.">
           <input type="range" min="0" max="100" step="5" value={s.battery_priority_soc}
             onInput={(e) => setDraft({ ...s, battery_priority_soc: Number(e.currentTarget.value) })}
             onChange={(e) => save({ battery_priority_soc: Number(e.currentTarget.value) })} />
         </Field>
+        <Toggle checked={s.battery_for_car} onChange={(v) => save({ battery_for_car: v })} label="Helio darf den Ladestrom auch mit Batteriestrom erhöhen" />
+        {s.battery_for_car && (
+          <Field label={`… aber nur, solange die Batterie über ${s.battery_min_soc} % hat`} hint="Darunter bleibt der Rest fürs Haus (Abend, Nacht).">
+            <input type="range" min="10" max="100" step="5" value={s.battery_min_soc}
+              onInput={(e) => setDraft({ ...s, battery_min_soc: Number(e.currentTarget.value) })}
+              onChange={(e) => save({ battery_min_soc: Number(e.currentTarget.value) })} />
+          </Field>
+        )}
         {data?.storage_control_supported === false ? (
           <details class="expert"><summary>Für Fachleute</summary>
             <p class="muted small">Die Batterie hängt am Hybrid-Wechselrichter (Sunny Tripower SE). Eine Sperre über die externe Sollwertvorgabe würde auch dessen Solarstrom begrenzen, deshalb nutzt Helio sie dort nicht.</p>
@@ -156,6 +158,7 @@ function Sessions({ sessions }) {
   const real = (sessions || []).filter((x) => !x.end_ts || x.energy_wh >= 50)
   return (
       <Card title="Ladevorgänge" class="span-2" subtitle="Angesteckt = wie lange das Auto an der Wallbox hing">
+        {sessions && !real.length ? <p class="muted">Noch keine Ladevorgänge.</p> : (
         <div class="table-wrap">
           <table class="stack-table">
             <thead><tr><th>Beginn</th><th>Angesteckt</th><th>Energie</th><th>aus PV</th><th>aus Batterie</th><th>max.</th><th>Kosten</th></tr></thead>
@@ -171,10 +174,10 @@ function Sessions({ sessions }) {
                   <td data-label="Kosten">{eur(x.cost_eur)}</td>
                 </tr>
               ))}
-              {sessions && !real.length && <tr><td colspan="7" class="muted">Noch keine Ladevorgänge.</td></tr>}
+
             </tbody>
           </table>
-        </div>
+        </div>)}
         {real.length > shown && <div class="btn-row"><button class="btn small" onClick={() => setShown((n) => n + 20)}>Ältere anzeigen ({real.length - shown})</button></div>}
       </Card>
   )

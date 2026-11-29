@@ -75,7 +75,7 @@ export function Ring({ value, label, color = 'var(--accent)' }) {
     <div class="ring">
       <svg viewBox="0 0 72 72" width="88" height="88">
         <circle cx="36" cy="36" r="30" class="ring-track" />
-        <circle cx="36" cy="36" r="30" class="ring-value" style={{ stroke: color, strokeDasharray: `${v * c} ${c}` }} transform="rotate(-90 36 36)" />
+        {value != null && v > 0 && <circle cx="36" cy="36" r="30" class="ring-value" style={{ stroke: color, strokeDasharray: `${v * c} ${c}` }} transform="rotate(-90 36 36)" />}
         <text x="36" y="40" text-anchor="middle" class="ring-text">{pct(value)}</text>
       </svg>
       <div class="ring-label">{label}</div>

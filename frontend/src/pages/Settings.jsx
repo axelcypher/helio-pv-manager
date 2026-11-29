@@ -221,7 +221,7 @@ function Devices({ devices, meta, live, save }) {
       <div class="btn-row">
         <button class="btn primary" onClick={() => save('devices', rows)}>Geräte speichern</button>
       </div>
-      <p class="muted small">Netzbezug und Einspeisung kommen vom ersten Gerät, das sie liefert: Sunny Boy mit Netzwerten, dann Home Manager (Speedwire), dann Batteriespeicher. Steuern darf Helio ein Gerät nur, wenn es hier freigegeben ist.</p>
+      <p class="muted small">Steuern darf Helio ein Gerät nur, wenn es hier freigegeben ist.</p>
     </Card>
   )
 }
@@ -330,7 +330,7 @@ function Import() {
   return (
     <>
       <Card title="Sunny-Portal-Export importieren" subtitle="CSV aus dem Sunny Portal (Energie und Leistung / Analyse), Tag, Monat oder Jahr">
-        <p class="muted small">Im Sunny Portal unter „Analyse Pro“ eine Woche als CSV exportieren (am besten mit Leistung, Netzbezug, Einspeisung und Batterie). Mehrere Wochen auf einmal auswählen geht. Zuerst zeigt Helio, welche Spalten erkannt wurden. Eine Datei lässt sich nur einmal importieren, überlappende Wochen schaden nicht, und von Helio selbst gemessene Werte werden nie überschrieben.</p>
+        <p class="muted small">Im Sunny Portal unter „Analyse Pro“ Wochen als CSV exportieren und hier auswählen, auch mehrere auf einmal. Helio zeigt vorher, was erkannt wurde, und überschreibt nie eigene Messwerte.</p>
         <input type="file" multiple accept=".csv,text/csv,text/plain" onChange={(e) => { setFiles([...e.currentTarget.files]); setPreviews(null); setResults(null); setErr(null) }} />
         <div class="btn-row">
           <button class="btn" disabled={!files.length || busy} onClick={() => send(false)}>Vorschau</button>

@@ -20,7 +20,7 @@ const ROUTES = [
   { path: 'laden', label: 'Laden', icon: 'M7 17h6a2 2 0 002-2V7l-3-3H7a2 2 0 00-2 2v9a2 2 0 002 2zM10 8l-2 4h4l-2 4M15 9h2a2 2 0 012 2v5a1.5 1.5 0 003 0V9l-3-3' },
   { path: 'finanzen', label: 'Finanzen', icon: 'M17 6.5A7 7 0 1017 17.5M4 10h9M4 14h9' },
   { path: 'ereignisse', label: 'Ereignisse', icon: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01' },
-  { path: 'einstellungen', label: 'Einstellungen', short: 'Optionen', icon: 'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z' },
+  { path: 'einstellungen', label: 'Einstellungen', icon: 'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z' },
 ]
 
 export function NavIcon({ d, size = 22 }) {
@@ -58,7 +58,7 @@ function App() {
   const page = ROUTES.find((r) => r.path === route.path) || ROUTES[0]
   const siteName = site?.name || 'der Anlage'
   const props = { live, params: route.params, site }
-  const title = page.path === 'uebersicht' ? `Übersicht ${siteName}` : page.label
+  const title = page.path === 'uebersicht' ? 'Übersicht' : page.label
   useEffect(() => { document.title = `${page.label} · Helio` }, [page.path])
   return (
     <>
