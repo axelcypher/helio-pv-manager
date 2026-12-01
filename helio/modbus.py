@@ -24,6 +24,16 @@ NAN_S32 = 0x80000000
 NAN_U64 = 0xFFFFFFFFFFFFFFFF
 
 
+
+# set by the app: awaited before every write, raises when this replica may not write
+_write_guard = None
+
+
+def set_write_guard(guard) -> None:
+    global _write_guard
+    _write_guard = guard
+
+
 class ModbusError(Exception):
     pass
 
@@ -61,6 +71,27 @@ def encode_u32(value: int) -> list[int]:
     return [(value >> 16) & 0xFFFF, value & 0xFFFF]
 
 
+WRITE_DEADLINE = 4.0  # seconds a device write may take from the fence to the reply
+
+
+def _harden(client) -> None:
+    """A write that did not get through must never arrive late (after a newer write, or
+    after another leader took over): unsent data is dropped after a few seconds, and
+    closing the socket discards it at once (RST) instead of retransmitting for minutes."""
+    import socket
+    import struct
+
+    try:
+        sock = client.ctx.transport.get_extra_info("socket")
+        if sock is None:
+            return
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        if hasattr(socket, "TCP_USER_TIMEOUT"):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 3000)
+    except Exception:  # noqa: BLE001 - only the extra safety is missing
+        log.debug("Socket-Optionen nicht gesetzt", exc_info=True)
+
+
 class ModbusDevice:
     """One TCP connection to one device; reconnects on the next call after an error."""
 
@@ -90,6 +121,7 @@ class ModbusDevice:
                 self._client.close()
                 self._client = None
                 raise ModbusError(f"keine Verbindung zu {self.host}:{self.port}")
+            _harden(self._client)
         return self._client
 
     async def read(self, address: int, count: int) -> list[int]:
@@ -113,10 +145,19 @@ class ModbusDevice:
         async with self._lock:
             try:
                 client = await self._ensure()
+                if _write_guard is not None:
+                    # cluster fencing, right before the write: only the proven leader writes
+                    try:
+                        await _write_guard()
+                    except Exception as exc:
+                        raise ModbusError(f"{self.host}:{self.port} Schreiben {address} gesperrt: {exc}") from exc
+                # a hard deadline: the write ends (or its socket is reset) well inside a
+                # successor's takeover pause (cluster.TAKEOVER_GRACE), whatever pymodbus does
                 if len(values) == 1:
-                    rr = await client.write_register(address, values[0], device_id=self.unit)
+                    call = client.write_register(address, values[0], device_id=self.unit)
                 else:
-                    rr = await client.write_registers(address, list(values), device_id=self.unit)
+                    call = client.write_registers(address, list(values), device_id=self.unit)
+                rr = await asyncio.wait_for(call, timeout=WRITE_DEADLINE)
             except ModbusError:
                 raise
             except Exception as exc:

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+import threading
+from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
@@ -64,9 +65,24 @@ class Accumulator:
         # the first bucket after a start may continue a bucket flushed by the previous run
         # (restart inside a five-minute window): its energy is added, not replaced
         self._first = True
+        # a bucket handed over by restore(): the counters of the last row are not needed
+        self._restored = False
+        self._flushed: dict[str, Any] | None = None
+        # the row written at a graceful stop (its energies), to add to when this run closes
+        # the same bucket: always this stored value, never what the row holds by then, so a
+        # close that is repeated (crash after the close, before the next hand-over entry)
+        # replaces instead of adding twice
+        self._merge_base: dict[str, Any] | None = None
+        self._written: dict[str, Any] | None = None
+        # add() runs in a worker thread (engine), flush/checkpoint on the event loop
+        self._lock = threading.RLock()
 
     def add(self, ts: float, snap: dict[str, Any]) -> dict[str, Any] | None:
         """Feed one snapshot; returns the closed five-minute row when a bucket ends."""
+        with self._lock:
+            return self._add(ts, snap)
+
+    def _add(self, ts: float, snap: dict[str, Any]) -> dict[str, Any] | None:
         start = int(ts // BUCKET * BUCKET)
         if self.gaps is not None:
             try:
@@ -74,26 +90,15 @@ class Accumulator:
                     # counters from before the gap belong to the gap, not to the next row
                     self.prev_counters = {}
                 elif self.gaps.resume:
-                    # restart without a whole missing interval: continue from the last row
-                    # (not with a hybrid: its consumption is integrated and would miss the
-                    # minutes the counters add)
-                    if not snap.get("load_from_ac"):
+                    # restart without a whole missing interval and without a handed-over
+                    # bucket: continue from the last row (not with a hybrid: its consumption
+                    # is integrated and would miss the minutes the counters add)
+                    if not self._restored and not snap.get("load_from_ac"):
                         self.prev_counters = dict(self.gaps.resume)
                     self.gaps.resume = {}
             except Exception:  # noqa: BLE001 - estimating gaps must never stop the recording
                 log.exception("Lückenerkennung fehlgeschlagen")
                 self.gaps.pending = None
-        closed = None
-        if self.bucket is not None and start != self.bucket.start:
-            closed = self._close(self.bucket)
-        if self.bucket is None or start != self.bucket.start:
-            prev = self.bucket
-            self.bucket = Bucket(start=start, counters_start=dict(self.prev_counters))
-            if prev is not None and prev.last_ts is not None and ts - prev.last_ts <= 30:
-                # the interval across the boundary belongs to the new bucket
-                self.bucket.last_ts = prev.last_ts
-                self.bucket.last_power = dict(prev.last_power)
-        b = self.bucket
         powers = {
             "pv_w": snap["pv_w"],
             "load_w": snap["load_w"],
@@ -103,23 +108,38 @@ class Accumulator:
             "bat_discharge_w": snap["bat_discharge_w"],
             "ev_w": snap["ev_w"],
         }
-        if snap.get("load_from_ac"):
-            b.load_from_ac = True
         inv = {k: v.get("power_w", 0.0) for k, v in snap.get("inverters", {}).items()}
         inp = pv_inputs(snap)
-        if b.last_ts is not None:
-            dt = min(ts - b.last_ts, 30.0)
-            for key, p in powers.items():
-                prev = b.last_power.get(key, p)
-                b.integrated[key] = b.integrated.get(key, 0.0) + (prev + p) / 2 * dt / 3600
-            for key, p in inv.items():
-                prev = b.last_power.get("inv:" + key, p)
-                b.inv_integrated[key] = b.inv_integrated.get(key, 0.0) + (prev + p) / 2 * dt / 3600
-            for key, p in inp.items():
-                prev = b.last_power.get("inp:" + key, p)
-                b.inp_integrated[key] = b.inp_integrated.get(key, 0.0) + (prev + p) / 2 * dt / 3600
-        b.last_ts = ts
-        b.last_power = dict(powers) | {"inv:" + k: v for k, v in inv.items()} | {"inp:" + k: v for k, v in inp.items()}
+        flat = dict(powers) | {"inv:" + k: v for k, v in inv.items()} | {"inp:" + k: v for k, v in inp.items()}
+        counters = dict(snap.get("counters", {}))
+        closed = None
+        if self.bucket is not None and start != self.bucket.start:
+            prev = self.bucket
+            since = ts - prev.last_ts if prev.last_ts is not None else None
+            if since is not None and 30 < since and start - prev.start == BUCKET:
+                # a pause across the boundary without a whole missing interval (restart, a
+                # slow round, a handed-over bucket): split it at the boundary, each bucket
+                # gets its share of the energy and of the counters
+                f = (start - prev.last_ts) / since
+                at_edge = _interpolate(prev.last_power, flat, f)
+                edge_counters = _interpolate_counters(prev.counters_end, counters, f)
+                self._integrate(prev, float(start), at_edge)
+                prev.counters_end = dict(prev.counters_end) | edge_counters
+                closed = self._close(prev)
+                self.bucket = Bucket(start=start, counters_start=dict(prev.counters_end), last_ts=float(start), last_power=at_edge)
+            else:
+                closed = self._close(prev)
+                self.bucket = Bucket(start=start, counters_start=dict(self.prev_counters))
+                if since is not None and 0 <= since <= 30:
+                    # the interval across the boundary belongs to the new bucket
+                    self.bucket.last_ts = prev.last_ts
+                    self.bucket.last_power = dict(prev.last_power)
+        elif self.bucket is None:
+            self.bucket = Bucket(start=start, counters_start=dict(self.prev_counters))
+        b = self.bucket
+        if snap.get("load_from_ac"):
+            b.load_from_ac = True
+        self._integrate(b, ts, flat)
         for key, p in powers.items():
             b.power_sum[key] = b.power_sum.get(key, 0.0) + p
         b.samples += 1
@@ -127,12 +147,30 @@ class Accumulator:
         if snap.get("soc") is not None:
             b.soc_last = snap["soc"]
         b.peak_pv = max(b.peak_pv, snap["pv_w"])
-        counters = dict(snap.get("counters", {}))
         b.counters_end = counters
         if not b.counters_start:
             b.counters_start = counters
         self.prev_counters = counters
         return closed
+
+    @staticmethod
+    def _integrate(b: Bucket, ts: float, flat: dict[str, float]) -> None:
+        """Trapezoid from the bucket's last sample to `ts`. Inside one bucket there is never a
+        whole missing interval (that is a gap, estimated from the counters), so a pause of a
+        few minutes is bridged instead of lost; the counters, where present, win anyway."""
+        if b.last_ts is not None:
+            dt = max(0.0, ts - b.last_ts)
+            for key, p in flat.items():
+                prev = b.last_power.get(key, p)
+                wh = (prev + p) / 2 * dt / 3600
+                if key.startswith("inv:"):
+                    b.inv_integrated[key[4:]] = b.inv_integrated.get(key[4:], 0.0) + wh
+                elif key.startswith("inp:"):
+                    b.inp_integrated[key[4:]] = b.inp_integrated.get(key[4:], 0.0) + wh
+                else:
+                    b.integrated[key] = b.integrated.get(key, 0.0) + wh
+        b.last_ts = ts
+        b.last_power = dict(flat)
 
     def _close(self, b: Bucket) -> dict[str, Any]:
         n = max(1, b.samples)
@@ -173,24 +211,38 @@ class Accumulator:
             energies["pv_wh"], energies["load_wh"], energies["ev_wh"], energies["bat_discharge_wh"]
         )
         inp_energy = dict(b.inp_integrated)
-        if self._first:
-            self._first = False
-            for key in inp_energy:
-                old = self.db.one("SELECT energy_wh FROM input_samples WHERE ts=? AND input=? AND source=?", (b.start, key, self.source))
-                if old and old["energy_wh"]:
-                    inp_energy[key] += old["energy_wh"]
-            prev = self.db.one("SELECT * FROM samples WHERE ts=? AND source=?", (b.start, self.source))
-            if prev:
-                for k in list(energies):
-                    energies[k] += prev.get(k) or 0.0
+        # one transaction: a failed write is retried with the next sample, never half done
+        # (and a merge with the flushed row is never added twice)
+        base = self._merge_base if self._merge_base and self._merge_base.get("start") == b.start else None
+        with self.db.tx():
+            if self._first and base is not None:
+                for k in energies:
+                    energies[k] += float(base["row"].get(k) or 0.0)
                 for dev in inv_energy:
-                    old = self.db.one("SELECT energy_wh FROM inverter_samples WHERE ts=? AND device=?", (b.start, dev))
+                    inv_energy[dev] += float(base["inv"].get(dev) or 0.0)
+                for key in inp_energy:
+                    inp_energy[key] += float(base["inp"].get(key) or 0.0)
+            elif self._first and self._merge_base is None:
+                # no stored base (a row flushed by an older version): add what the row holds
+                for key in inp_energy:
+                    old = self.db.one("SELECT energy_wh FROM input_samples WHERE ts=? AND input=? AND source=?", (b.start, key, self.source))
                     if old and old["energy_wh"]:
-                        inv_energy[dev] += old["energy_wh"]
-        row.update({k: round(v, 2) for k, v in energies.items()})
-        write_sample(self.db, row, {k: (round(v, 2), b.last_power.get("inv:" + k)) for k, v in inv_energy.items()})
-        write_inputs(self.db, b.start, {k: (round(v, 2), b.last_power.get("inp:" + k)) for k, v in inp_energy.items()}, self.source)
-        refresh_day(self.db, local_day(b.start, self.zone), self.zone, peak_pv=b.peak_pv)
+                        inp_energy[key] += old["energy_wh"]
+                prev = self.db.one("SELECT * FROM samples WHERE ts=? AND source=?", (b.start, self.source))
+                if prev:
+                    for k in list(energies):
+                        energies[k] += prev.get(k) or 0.0
+                    for dev in inv_energy:
+                        old = self.db.one("SELECT energy_wh FROM inverter_samples WHERE ts=? AND device=?", (b.start, dev))
+                        if old and old["energy_wh"]:
+                            inv_energy[dev] += old["energy_wh"]
+            row.update({k: round(v, 2) for k, v in energies.items()})
+            write_sample(self.db, row, {k: (round(v, 2), b.last_power.get("inv:" + k)) for k, v in inv_energy.items()})
+            write_inputs(self.db, b.start, {k: (round(v, 2), b.last_power.get("inp:" + k)) for k, v in inp_energy.items()}, self.source)
+            refresh_day(self.db, local_day(b.start, self.zone), self.zone, peak_pv=b.peak_pv)
+        self._first = False
+        self._merge_base = None
+        self._written = {"start": b.start, "row": dict(energies), "inv": dict(inv_energy), "inp": dict(inp_energy)}
         if self.gaps is not None and b.last_ts is not None:
             try:
                 self.gaps.persist(b.last_ts, b.counters_end, b.soc_last)
@@ -198,12 +250,82 @@ class Accumulator:
                 log.exception("Zählerstände nicht gespeichert")
         return row
 
+    # --- hand the bucket in progress to the next run or leader ------------------------------
+    def checkpoint(self) -> dict[str, Any] | None:
+        """The open five minutes, so the next run (a restart, or a leader taking over after
+        a crash) continues them instead of losing the minutes already integrated. After a
+        flush it is the flushed bucket, marked as such: the next run then only bridges the
+        pause and adds to the written row."""
+        with self._lock:
+            if self.bucket is None or self.bucket.last_ts is None:
+                return self._flushed
+            # "merge": this bucket continues a row written at a graceful stop and must still
+            # be added to it when it closes (also after a further hand-over)
+            return {"bucket": asdict(self.bucket), "prev_counters": dict(self.prev_counters), "merge": self._first,
+                    "merge_base": self._merge_base if self._first else None}
+
+    def restore(self, data: dict[str, Any] | None, now: float) -> bool:
+        """Continue the previous run's bucket if no whole five-minute interval lies between
+        its last sample and now (otherwise it is a gap, estimated from the counters). The
+        pause is bridged by the first sample (see _add/_integrate)."""
+        try:
+            raw = (data or {}).get("bucket")
+            if not raw or raw.get("last_ts") is None:
+                return False
+            b = Bucket(**raw)
+            last_ts = float(b.last_ts)
+            current = int(now // BUCKET * BUCKET)
+            if int(last_ts // BUCKET * BUCKET) != b.start or not 0 <= now - last_ts <= 2 * BUCKET:
+                return False
+            if not 0 <= current - b.start <= BUCKET:
+                return False
+            if data.get("flushed"):
+                # its energy is in the database already: start empty from its last sample,
+                # the first row closed merges with the written one (_first)
+                b.integrated, b.inv_integrated, b.inp_integrated = {}, {}, {}
+                b.counters_start = dict(b.counters_end)
+                self._first = True
+                self._merge_base = data.get("merge_base")
+            else:
+                # this bucket is continued; merged with a written row only if it still was
+                # a continuation of one (see checkpoint)
+                self._first = bool(data.get("merge"))
+                self._merge_base = data.get("merge_base") if self._first else None
+            with self._lock:
+                self.bucket = b
+                self.prev_counters = dict(data.get("prev_counters") or {})
+                self._restored = True
+            if self.gaps is not None:
+                self.gaps.continue_from(last_ts, b.counters_end, b.soc_last)
+            return True
+        except (KeyError, TypeError, ValueError):
+            log.warning("Übergabe der laufenden fünf Minuten nicht lesbar")
+            return False
+
     def flush(self) -> dict[str, Any] | None:
-        if self.bucket is None or self.bucket.samples < 2:
-            return None
-        row = self._close(self.bucket)
-        self.bucket = None
-        return row
+        with self._lock:
+            if self.bucket is None or self.bucket.samples < 2:
+                return None
+            flushed = {"bucket": asdict(self.bucket), "prev_counters": dict(self.prev_counters), "flushed": True}
+            row = self._close(self.bucket)
+            flushed["merge_base"] = self._written
+            self.bucket = None
+            self._flushed = flushed
+            return row
+
+
+def _interpolate(a: dict[str, float], b: dict[str, float], f: float) -> dict[str, float]:
+    """Values at fraction f between two samples (a key only on one side keeps its value)."""
+    return {k: a[k] + (b[k] - a[k]) * f if k in a else b[k] for k in b} | {k: v for k, v in a.items() if k not in b}
+
+
+def _interpolate_counters(a: dict[str, float | None], b: dict[str, float | None], f: float) -> dict[str, float]:
+    out = {}
+    for k, end in b.items():
+        start = a.get(k)
+        if isinstance(start, (int, float)) and isinstance(end, (int, float)) and end >= start:
+            out[k] = start + (end - start) * f
+    return out
 
 
 def pv_inputs(snap: dict[str, Any]) -> dict[str, float]:

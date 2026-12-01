@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS gaps (
     ts_from INTEGER NOT NULL,
     ts_to INTEGER NOT NULL,
     start TEXT NOT NULL,
-    end TEXT NOT NULL,
+    "end" TEXT NOT NULL,
     filled INTEGER NOT NULL DEFAULT 0,
     complete INTEGER NOT NULL DEFAULT 1
 )
@@ -62,9 +62,10 @@ CREATE TABLE IF NOT EXISTS gaps (
 def ensure_table(db: Database) -> None:
     """The table comes with the schema (db.py); a table from an early build gets the
     complete column."""
+    if db.is_postgres:
+        return  # created with the schema, complete column included
     db.execute(GAPS_TABLE)
-    cols = {r["name"] for r in db.query("PRAGMA table_info(gaps)")}
-    if "complete" not in cols:
+    if "complete" not in db.columns("gaps"):
         db.execute("ALTER TABLE gaps ADD COLUMN complete INTEGER NOT NULL DEFAULT 1")
 
 
@@ -369,7 +370,7 @@ def fill_gap(
             days.add(local_day(ts, zone))
         if record:
             conn.execute(
-                "INSERT INTO gaps (source, ts_from, ts_to, start, end, filled, complete) VALUES (?,?,?,?,?,1,?)",
+                "INSERT INTO gaps (source, ts_from, ts_to, start, \"end\", filled, complete) VALUES (?,?,?,?,?,1,?)",
                 (record, first, last, json.dumps(start), json.dumps(end), 1 if totals["complete"] else 0),
             )
     from .energy import refresh_day  # late import: energy imports this module
@@ -574,6 +575,21 @@ class GapWatcher:
             self.soc = (ts, float(soc))
         return gap
 
+    def continue_from(self, ts: float, counters: dict[str, float | None], soc: float | None) -> None:
+        """A handed-over bucket continues the recording up to `ts` (its samples were seen by
+        the previous run but its row is not written yet): the next snapshot is measured from
+        there, so the bucket's own minutes are not estimated as a gap as well."""
+        if not self._loaded:
+            self._load()
+        if self.last_ts is not None and ts <= self.last_ts:
+            return
+        self.last_ts = ts
+        for k, v in counters.items():
+            if isinstance(v, (int, float)):
+                self.known[k] = (ts, float(v))
+        if soc is not None:
+            self.soc = (ts, float(soc))
+
     def _save_pending(self) -> None:
         try:
             _meta_set(self.db, f"gap_pending:{self.source}", self.pending)
@@ -596,7 +612,7 @@ class GapWatcher:
                     raise
             if result and not result["rows"]:
                 self.db.execute(
-                    "INSERT INTO gaps (source, ts_from, ts_to, start, end, filled, complete) VALUES (?,?,?,?,?,0,?)",
+                    "INSERT INTO gaps (source, ts_from, ts_to, start, \"end\", filled, complete) VALUES (?,?,?,?,?,0,?)",
                     (self.source, result["from"], result["to"], json.dumps(pending["start"]), json.dumps(pending["end"]),
                      1 if result.get("complete", True) else 0),
                 )

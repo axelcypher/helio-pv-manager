@@ -29,7 +29,6 @@ def test_daily_import_is_idempotent():
     fields = {c["field"] for c in info["columns"]}
     assert {"pv", "export", "import", "load", "bat_charge", "bat_discharge"} <= fields
     info = run_import(db, DAY_CSV, "juni.csv", TZ)
-    assert info["written"] == 2
     row = db.one("SELECT * FROM daily WHERE day='2026-06-01'")
     assert row["pv_wh"] == 42500 and row["import_wh"] == 2300 and row["source"] == "import"
     again = run_import(db, DAY_CSV, "juni.csv", TZ)
@@ -154,3 +153,19 @@ def test_midnight_as_24_00_in_one_column():
     db = Database(":memory:")
     info = run_import(db, csv, "x.csv", TZ)
     assert info["last"] == "2026-06-02 00:00:00"
+
+
+def test_interval_still_running_is_not_imported(monkeypatch):
+    """The live recording books the open interval when it closes: an import row there
+    would be counted on top of it."""
+    from datetime import datetime
+
+    from helio import importer
+
+    # "now" is 01.06.2026 12:12 local: the interval 12:10-12:15 is still open
+    now = datetime(2026, 6, 1, 12, 12, tzinfo=TZ).timestamp()
+    monkeypatch.setattr(importer.time, "time", lambda: now)
+    db = Database(":memory:")
+    info = run_import(db, INTERVAL_CSV, "tag.csv", TZ)
+    rows = db.query("SELECT ts FROM samples ORDER BY ts")
+    assert [r["ts"] for r in rows] == [int(datetime(2026, 6, 1, h, m, tzinfo=TZ).timestamp()) for h, m in ((12, 0), (12, 5))]

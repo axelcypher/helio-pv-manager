@@ -21,7 +21,7 @@ from .config import Config
 log = logging.getLogger(__name__)
 
 # reachable without a session: exact paths plus two folders (no loose prefix match)
-PUBLIC_PATHS = frozenset({"/health", "/manifest.webmanifest", "/icon.svg", "/favicon.ico", "/auth/login", "/auth/callback", "/auth/logout", "/api/me"})
+PUBLIC_PATHS = frozenset({"/health", "/livez", "/readyz", "/manifest.webmanifest", "/icon.svg", "/favicon.ico", "/auth/login", "/auth/callback", "/auth/logout", "/api/me"})
 PUBLIC_DIRS = ("/assets/",)
 
 

@@ -1,4 +1,7 @@
+import os
 from datetime import datetime
+
+import pytest
 from zoneinfo import ZoneInfo
 
 from helio.db import Database
@@ -279,6 +282,7 @@ def test_clock_going_back_is_no_gap():
     assert db.one("SELECT COUNT(*) AS n FROM samples WHERE source=?", (ESTIMATE,))["n"] == 0
 
 
+@pytest.mark.skipif(bool(os.environ.get("HELIO_TEST_PG")), reason="SQLite upgrade path only")
 def test_old_gaps_table_gets_the_complete_column():
     from helio.gaps import ensure_table
     db = Database(":memory:")

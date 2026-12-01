@@ -24,7 +24,9 @@ from . import __version__
 from .auth import AuthMiddleware, build_router, login_required, session_expires_at, session_user
 from .config import Config, load
 from .controller import MODES
-from .db import Database
+from .cluster import make_leader
+from .db import open_database
+from .modbus import set_write_guard
 from .devices import DRIVER_LABELS, DRIVERS
 from .engine import Engine
 from .importer import ImportError_, run_import
@@ -48,16 +50,42 @@ class TestRequest(BaseModel):
     duration: int = 60
 
 
+async def _refuse() -> None:
+    from .cluster import NotLeader
+
+    raise NotLeader("Helio wird beendet: kein Schreibzugriff")
+
+
 def create_app(config: Config | None = None, start_engine: bool = True) -> FastAPI:
     config = config or load()
     if config.auth_mode == "oidc" and not config.oidc_enabled:
         raise SystemExit("AUTH_MODE=oidc, aber OIDC_CLIENT_ID oder OIDC_DISCOVERY_URL fehlt: Start abgebrochen")
     if config.auth_mode not in ("none", "oidc"):
         raise SystemExit(f"AUTH_MODE={config.auth_mode} unbekannt (none oder oidc)")
-    db = Database(config.db_path)
+    db = open_database(config.db_path)
+    if db.is_postgres and "HELIO_CONTROL" not in os.environ:
+        # several replicas: device writes only when explicitly switched on
+        import dataclasses
+
+        config = dataclasses.replace(config, control_enabled=False)
     settings = Settings(db, config)
     engine = Engine(config, db, settings)
+    leader = make_leader(db)
+    engine.publish_live = leader.clustered
+    if leader.clustered:
+        engine.lease_ok = leader.proven
+        engine.lease_epoch = lambda: leader.epoch
+        engine.lease_holder = lambda: leader.identity
+
     sim_task: asyncio.Task | None = None
+    require_migration = db.is_postgres and os.environ.get("HELIO_REQUIRE_MIGRATION", "").lower() in {"1", "true", "yes"}
+    migration_wait: set = set()  # non-empty while the leader waits for the migration
+
+    def _migrated() -> bool:
+        try:
+            return db.one("SELECT 1 AS x FROM meta WHERE key='migrated'") is not None
+        except Exception:  # noqa: BLE001
+            return False
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -72,17 +100,82 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             sim_task = asyncio.create_task(run_sim("127.0.0.1", config.simulator_port))
             sim_task.add_done_callback(lambda t: t.cancelled() or t.exception() is None or log.error("Eingebauter Simulator beendet: %s", t.exception()))
             await asyncio.sleep(0.3)
+        leader_task: asyncio.Task | None = None
+        settings_task: asyncio.Task | None = None
+        if require_migration and not await asyncio.to_thread(_migrated):
+            migration_wait.add(True)
+        if leader.clustered:
+            # saves on other replicas: checked off the event loop (a slow database must not
+            # stall it), listeners run on the loop (Engine._settings_changed)
+            settings.background = True
+
+            async def follow_settings() -> None:
+                while True:
+                    try:
+                        await asyncio.to_thread(settings.refresh)
+                    except Exception:  # noqa: BLE001
+                        log.exception("Einstellungen nicht geprüft")
+                    await asyncio.sleep(1.0)
+
+            settings_task = asyncio.create_task(follow_settings(), name="settings")
         if start_engine:
-            await engine.start()
+            # only the proven leader writes to devices (no-op without Postgres)
+            set_write_guard(leader.fence if leader.clustered else None)
+
+            async def elected() -> None:
+                await engine.stop_mirror()
+                await engine.start()
+
+            async def lost() -> None:
+                await engine.abandon()
+                if not leader._stop:  # shutting down: graceful() has stopped the mirror for good
+                    engine.start_mirror()
+
+            if leader.clustered:
+                engine.start_mirror()
+                # a leader loop that died: give the role to another replica
+                engine.on_loop_failure = leader._step_down
+
+            async def lead() -> None:
+                # a Postgres database to be filled by the migration: nobody leads (and starts
+                # an empty history) before the verified copy has landed
+                warned = False
+                while require_migration and not await asyncio.to_thread(_migrated):
+                    if not warned:
+                        log.error("HELIO_REQUIRE_MIGRATION: Datenbank noch nicht migriert, warte auf helio.migrate")
+                        warned = True
+                    await asyncio.sleep(10)
+                migration_wait.clear()
+                await leader.run(elected, lost)
+
+            leader_task = asyncio.create_task(lead(), name="leader")
         yield
         if start_engine:
-            await engine.stop()
+            # no new leadership from here on, restore the devices while still fenced, then
+            # release the lock (cluster.LeaderElection.shutdown)
+            async def graceful() -> None:
+                if engine.leading:
+                    await engine.stop()
+                await engine.stop_mirror()
+
+            await leader.shutdown(graceful)
+            if leader_task is not None:
+                leader_task.cancel()
+                try:
+                    await leader_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            if settings_task is not None:
+                settings_task.cancel()
+            # in a cluster nothing may write any more, whatever is still running
+            set_write_guard(_refuse if leader.clustered else None)
         if sim_task:
             sim_task.cancel()
         db.close()
 
     app = FastAPI(title="Helio", version=__version__, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
     app.state.engine = engine
+    app.state.leader = leader
     app.state.db = db
     app.state.settings = settings
     app.state.config = config
@@ -91,6 +184,8 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     if config.oidc_enabled and len(secret) < 32:
         raise RuntimeError("AUTH_MODE=oidc braucht SECRET_KEY mit mindestens 32 Zeichen")
     if not secret:
+        if leader.clustered:
+            log.warning("SECRET_KEY fehlt: jede Instanz erzeugt einen eigenen Schlüssel, Sitzungen gelten nur auf einer Instanz")
         secret = secrets.token_urlsafe(32)
     app.add_middleware(AuthMiddleware, config=config)
     app.add_middleware(
@@ -121,6 +216,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             "version": __version__,
             "schema_version": db.schema_version(),
             "simulation": config.simulation,
+            "role": "leader" if engine.leading else "replica",
             "poll_age_s": round(age, 1) if age is not None else None,
             "devices_online": sum(1 for d in live.get("devices", []) if d["online"]),
             "devices": len(live.get("devices", [])),
@@ -129,6 +225,19 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             # public host without a session: status only, no version or device details
             body = {"status": body["status"]}
         return JSONResponse(body, status_code=503 if (stale or never) else 200)
+
+    # Kubernetes probes: alive while the process answers; ready while the database answers
+    # (a replica serves the UI even when the devices are unreachable)
+    @app.get("/livez", include_in_schema=False)
+    async def livez():  # on the event loop, not in the thread pool a hung database can fill
+        return {"status": "ok"}
+
+    @app.get("/readyz", include_in_schema=False)
+    def readyz():
+        ok = db.ping()
+        if ok and migration_wait:
+            return JSONResponse({"status": "waiting for migration"}, status_code=503)
+        return JSONResponse({"status": "ok" if ok else "database"}, status_code=200 if ok else 503)
 
     @app.get("/api/live")
     def live():
@@ -247,18 +356,18 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     @app.get("/api/charging")
     def charging():
         conf = settings.get("charging")
-        ctl = engine.controller
+        view = engine.control_view(conf)
         # results of a test on another charger (or the simulator) do not count here
-        conf["fallback_verified"] = ctl.verified(conf)
-        conf["timeout_safe"] = ctl.timeout_safe(conf)
+        conf["fallback_verified"] = view["verified"]
+        conf["timeout_safe"] = view["timeout_safe"]
         conf.pop("fallback_device", None)
         return {
             "settings": conf,
-            "storage_control_supported": ctl.storage is None or not ctl.storage_is_hybrid(),
+            "storage_control_supported": view["storage_control_supported"],
             "modes": MODES,
-            "state": engine.controller.state.as_dict(),
-            "tests": engine.controller.state.history,
-            "control_enabled": engine.controller.enabled,
+            "state": view["state"],
+            "tests": view["tests"],
+            "control_enabled": view["enabled"],
             "session": _session_public(engine.session),
         }
 
@@ -274,12 +383,10 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             raise HTTPException(400, str(exc))
         if float(merged["comm_timeout_s"]) < 3 * config.poll_interval:
             raise HTTPException(400, f"Timeout mindestens {3 * config.poll_interval:g} s (dreifaches Abfrageintervall)")
-        if body.get("mode") == "off" and not engine.controller.verified(merged):
+        if body.get("mode") == "off" and not engine.control_view(merged)["verified"]:
             raise HTTPException(409, "„Aus“ geht erst, wenn der Rückfalltest bestanden ist (sonst bliebe das Auto ohne App pausiert)")
+        # the leader writes the new target (and timeout) on its next round (engine._settings_changed)
         settings.set("charging", merged)
-        engine.controller.state.written_a = None
-        if "comm_timeout_s" in body:
-            engine.controller.state.timeout_set = False
         return charging()
 
     @app.post("/api/charging/test")
@@ -290,10 +397,11 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         if req.kind == "current" and (req.amps is None or not 0 <= req.amps <= max_a):
             raise HTTPException(400, f"Strom 0 bis {max_a:g} A angeben (höchstens der eingestellte Maximalstrom)")
         conf = settings.get("charging")
-        if req.kind == "current" and req.amps < float(conf["min_a"]) and not engine.controller.verified(conf):
+        if req.kind == "current" and req.amps < float(conf["min_a"]) and not engine.control_view(conf)["verified"]:
             raise HTTPException(409, "Unter dem Mindeststrom (Pause) erst nach bestandenem Rückfalltest")
         try:
-            return engine.controller.start_test(req.kind, req.amps, req.duration)
+            # the test runs on the leader, wherever the request landed
+            return await engine.command("charging_test", {"kind": req.kind, "amps": req.amps, "duration": req.duration})
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
 
@@ -389,7 +497,11 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     # --- system -------------------------------------------------------------------------
     @app.get("/api/system")
     def system():
-        return {"storage": engine.storage_report(), "version": __version__, "simulation": config.simulation, "price_status": engine.price_status}
+        return {
+            "storage": engine.storage_report(), "version": __version__, "simulation": config.simulation,
+            "price_status": engine.price_status, "database": "postgres" if db.is_postgres else "sqlite",
+            "instance": leader.info(),
+        }
 
     @app.post("/api/system/purge-sim")
     def purge_sim():

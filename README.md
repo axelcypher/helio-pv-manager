@@ -57,7 +57,10 @@ Datenbank mit N Tagen simulierter Historie.
 
 ## Daten
 
-SQLite (`/data/helio.db`, WAL): Live-Werte im Speicher (alle 5 s, 6 h), Fünf-Minuten-Werte,
+**Datenbank:** PostgreSQL (CloudNativePG) im Cluster, sonst SQLite (`/data/helio.db`, WAL).
+Postgres wird genutzt, sobald `HELIO_DATABASE_URL` (oder `HELIO_DATABASE_URL_FILE`, oder die
+libpq-Variablen `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`) gesetzt ist; ohne diese
+Variablen bleibt alles wie bisher bei SQLite. Live-Werte im Speicher (alle 5 s, 6 h), Fünf-Minuten-Werte,
 Tageswerte; Monate, Jahre, Gesamt sind Summen der Tage. Energie aus den Gerätezählern, wo möglich,
 sonst integriert. Rund 330 Byte pro Fünf-Minuten-Zeile, etwa 30–40 MB pro Jahr; der aktuelle
 Bedarf steht unter *Einstellungen → System*. Aufbewahrung ist einstellbar (Standard: unbegrenzt).
@@ -105,11 +108,16 @@ Aufschlag und MwSt.; ein fester Preis und die Einspeisevergütung lassen sich ei
 | Variable | Bedeutung | Standard |
 | --- | --- | --- |
 | `HELIO_DATA_DIR` | Datenverzeichnis | `/data` |
+| `HELIO_DATABASE_URL` (oder `_FILE`, oder `PGHOST`/`PGUSER`/…) | Postgres statt SQLite, mehrere Replikas möglich | leer (SQLite) |
+| `HELIO_REQUIRE_MIGRATION` | Postgres: kein Leader vor der geprüften Migration (`meta.migrated`) | `false` |
+| `HELIO_FENCE_SYNC_STANDBY` | Postgres: Gerätezugriffe nur mit synchronem Standby | `false` |
+| `POD_NAME` | Name der Instanz in Logs und `leader_lease` | Hostname |
 | `HELIO_SIMULATION` | Simulationsmodus | `false` |
 | `HELIO_SIMULATOR_HOST` | Host des Simulators | `127.0.0.1` |
 | `HELIO_SIM_SEED_DAYS` | simulierte Historie für leere DB | `0` |
 | `HELIO_EMBEDDED_SIMULATOR` | Simulator im selben Prozess (Entwicklung) | `false` |
 | `HELIO_CONTROL` | Ladesteuerung/Schreibzugriffe | `true` |
+| `HELIO_NOTIFY` | Benachrichtigungen (aus: eine zweite Instanz im Parallelbetrieb meldet nichts doppelt; der Test-Knopf sendet weiter) | `true` |
 | `HELIO_POLL_INTERVAL` | Abfrageintervall in s | `5` |
 | `HELIO_FETCH_PRICES` | Börsenpreise abrufen | `true` |
 | `HELIO_PUBLIC_URL` | Link in Benachrichtigungen | leer |
@@ -140,5 +148,96 @@ API-Dokumentation: `/api/docs`.
 ## Betrieb
 
 Image `ghcr.io/axelcypher/helio:sha-<commit>` (CI: `.github/workflows/container-image.yml`).
-Deployment über `owner/gitops` (`apps/docker/helio/`), Doku in
-der Betriebsdoku
+Den Image-Tag erhöht das Deployment-Repository der jeweiligen Installation.
+
+## Mehrere Instanzen (Kubernetes)
+
+Mit Postgres laufen beliebig viele Replikas hinter einem Service. Jede liefert UI und API aus,
+genau eine ist **Leader** und misst, bucht und steuert (`helio/cluster.py`):
+
+- **Leaderwahl:** Session-Advisory-Lock (`pg_try_advisory_lock`) auf einer eigenen Verbindung
+  direkt zum Primary (`<cluster>-rw`, kein Transaktions-Pooler). Stirbt der Pod oder die
+  Verbindung, gibt Postgres den Lock frei, ein anderer Pod bekommt ihn nach höchstens 2 s (geordnetes
+  Beenden, Absturz) bzw. nach 15 s bei einem hängenden Pod; gemessen wird nach der Übernahmepause
+  (unten), die Live-Werte stehen also rund 14 s bzw. 30 s still. Die
+  Lock-Session hat `idle_session_timeout = 15s`, damit auch ein hängender Node den Lock verliert.
+- **Fencing:** Vor jedem Modbus-Schreibzugriff beweist der Leader über diese Verbindung, dass er
+  den Lock noch hält (`modbus.set_write_guard`). Ohne Bestätigung, oder wenn die letzte älter als
+  8 s ist, schreibt er nicht, gibt die Rolle ab und fasst die Geräte nicht mehr an.
+- **Lease:** Bei der Wahl schreibt der neue Leader die Zeile `leader_lease` (Epoche und Pod je
+  Leaderschaft); die Lock-Prüfungen danach lesen sie nur. Ein hängender synchroner Standby setzt den
+  Leader deshalb nicht ab. Die Buchungen (Fünf-Minuten-Werte, Übergabepunkt) warten aber auf die
+  synchrone Bestätigung: Bis CNPG den Standby aus der Synchronliste nimmt, können Aufzeichnung
+  und Livewerte pausieren; die Pause wird danach aus den Zählerständen überbrückt.
+  Gegen einen abgetrennten alten Primary (Split-Brain bei `dataDurability: preferred`) schützt bei Gerätezugriffen `HELIO_FENCE_SYNC_STANDBY=true`: Der
+  Leader schreibt nur auf Geräte, solange sein Primary einen synchronen Standby im Streaming hat,
+  der in den letzten 5 s geantwortet hat (`pg_stat_replication`, Rolle braucht `pg_read_all_stats`). Ein
+  abgetrennter Primary verliert diesen Standby mit dessen Beförderung. Bei zwei Instanzen pausieren
+  Steuerbefehle damit auch bei jedem Neustart des Standbys; `required` oder drei Instanzen vor dem
+  Einschalten der Wallbox-Steuerung entscheiden. Was ein abgetrennter alter Primary noch bucht,
+  geht beim Zurückspulen verloren und wird als Lücke aus den Zählern geschätzt.
+- **Abgabe:** Ist der Lock sicher weg (Session abgebrochen, Lease fremd), tritt der Leader sofort
+  zurück, nur bei einer langsamen Antwort hat er 4 s Kulanz (Schreibzugriffe bleiben gesperrt).
+  Ebenso gibt er die Rolle ab, wenn eine seiner Schleifen mit einem Fehler endet oder 90 s lang
+  kein Gerät antwortet (sein Knoten erreicht die Anlage nicht): Er wartet dann 6 s, bevor er es
+  selbst wieder versucht, damit eine andere Replika übernimmt. Die 90 s verdoppeln sich bei jeder
+  solchen Abgabe (bis 30 min), solange keine Daten kommen; kommt keine Replika durch, bleibt die
+  Rolle so irgendwann stehen statt zu pendeln.
+  Antwortet im Cluster gar kein Gerät, meldet Helio „nicht erreichbar“ erst, wenn das eine Abgabe
+  überdauert hat (gut 2 min): Ein Knoten ohne Weg zur Anlage schickt so keine Fehlalarme.
+- **Übernahmepause:** Ein neuer Leader bucht und schreibt erst 12 s nach dem Lock
+  (`TAKEOVER_GRACE`): Ein Schreibzugriff des alten Leaders kann noch unterwegs sein, und dessen
+  Buchungen enden spätestens 8 s nach seiner letzten guten Prüfung. Datenbankarbeit des alten
+  Leaders in Hintergrund-Threads läuft vor der Abgabe zu Ende; `runtime` schreibt er nur, solange
+  die Lease seine Epoche trägt.
+- **Beenden:** Ab dem Signal beginnt keine neue Leaderschaft mehr; Steuerung stoppen,
+  Rückfallstrom schreiben, letzte Buchungen (höchstens 10 s), dann Lock freigeben. Danach
+  verweigert der Schreibschutz jeden Zugriff. `terminationGracePeriodSeconds` im Cluster: 45.
+- **Übergabe der laufenden fünf Minuten:** Der Leader (auch im Einzelbetrieb mit SQLite) legt sein
+  offenes Intervall in jeder Runde in `runtime` ab, beim geordneten Beenden als „geschrieben"
+  markiert. Der nächste Lauf setzt es fort, wenn zwischen dem letzten Messpunkt und jetzt kein
+  ganzes Fünf-Minuten-Intervall fehlt: Die Pause wird überbrückt (Zählerstände exakt, Leistungen
+  linear), über eine Intervallgrenze an der Grenze aufgeteilt. Längere Lücken schätzt die
+  Lückenfüllung aus den Zählern; beides überlappt nie.
+- Verliert ein Pod die Datenbank, scheitern seine Anfragen nach Sekunden (Timeouts), `/livez`
+  antwortet weiter; ohne Datenbank meldet `/readyz` 503.
+- **Datenbank-Schreibzugriffe des Leaders** laufen je Runde in einer Transaktion, die nur
+  festschreibt, solange `leader_lease` noch seine Epoche trägt; ein abgelöster Leader bucht nichts mehr.
+- **Andere Replikas:** lesen die Live-Werte, die der Leader alle 5 s in `runtime` und
+  `live_history` schreibt; Wallbox-Tests legen sie als Auftrag in `commands`, der Leader führt sie
+  aus; ein Test, der beim Leaderwechsel verloren geht, steht als abgebrochen in der Liste.
+  Einstellungen gelten auf allen Replikas nach ein bis zwei Sekunden (Prüfung im Hintergrund).
+- **Proben:** `/livez` (Prozess lebt), `/readyz` (Datenbank erreichbar), beide ohne Login.
+  `/health` meldet zusätzlich, ob gemessen wird, und die Rolle der Instanz.
+- Alle Replikas brauchen denselben `SECRET_KEY` (der Login ist ein signiertes Cookie).
+
+**Vor dem Einschalten der Steuerung im Cluster** (`HELIO_CONTROL=true`, heute aus):
+Registermap der Wallbox verifizieren; `dataDurability` (`preferred`/`required`) bzw. drei Instanzen
+entscheiden; `HELIO_FENCE_SYNC_STANDBY` gegen einen echten CNPG-Failover und eine Isolationsübung
+testen; restliche Datenbankaufrufe auf dem Event-Loop entfernen (das Zeitbudget eines Schreibzugriffs,
+Nachweis + 3 s + 4 s unter der 12-s-Übernahmepause, setzt einen freien Loop voraus); das geordnete
+Beenden mit Rückstellung innerhalb von `terminationGracePeriodSeconds` messen.
+
+**Umzug SQLite → Postgres:** `python -m helio.migrate --from /pfad/helio.db` (Ziel aus
+`HELIO_DATABASE_URL`). Öffnet die SQLite-Datei nur lesend, prüft sie, verweigert ein Ziel mit
+Daten und jede offene Helio-Verbindung zum Ziel (Replikas vorher auf 0), sperrt die Zieltabellen,
+kopiert alles in einer Transaktion und vergleicht danach je Tabelle Zeilenzahl, Summen der
+Zahlenspalten und einen SHA-256 über alle Zeilen. Exit-Code 0 nur bei voller Übereinstimmung;
+`--verify-only` vergleicht nur. `--replace` leert ein Ziel mit Daten (Parallelbetrieb im Cluster vor der
+Umstellung) in derselben Transaktion, samt Übergabe-Einträgen und Live-Verlauf, und befüllt es neu; ohne die
+Option wird ein Ziel mit Daten abgelehnt. `--not-before <Zeit>` bricht ab, wenn die Quelldatei älter ist
+(z. B. ein Dump von vor dem Stopp der alten Instanz). Nur eine abgeschlossene Datei oder ein `sqlite3 .backup`-Dump wird angenommen (eine nicht leere
+`-wal`-Datei daneben bricht ab). Nach erfolgreicher Prüfung setzt der Job in derselben
+Transaktion die Marke `meta.migrated`. Mit `HELIO_REQUIRE_MIGRATION=true` übernimmt kein Pod die
+Leader-Rolle (und `/readyz` meldet 503), bis diese Marke da ist: Pods, die zu früh starten, legen so
+keine leere Historie an.
+
+Parallelbetrieb vor der Umstellung: Der Cluster kann neben der alten Instanz (Docker mit SQLite) laufen,
+solange beide nur lesen (`HELIO_CONTROL=false`; die alte Instanz kennt den Postgres-Lock nicht) und der
+Cluster nichts meldet (`HELIO_NOTIFY=false`). Eine Migration aus einem frischen Dump genügt: Der erste
+Leader im Cluster schätzt die Minuten zwischen Dump und seinem Start aus den Zählerständen, danach misst er
+selbst; nach der Prüfung wird die alte Instanz gestoppt. `--replace` ist nur für eine zweite Kopie in eine
+schon befüllte Datenbank gedacht.
+Ihre SQLite-Datei bleibt als Sicherung liegen.
+
+Tests gegen Postgres: `HELIO_TEST_PG=postgresql://… python -m pytest`.

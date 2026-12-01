@@ -59,6 +59,9 @@ class Config:
     session_max_age: int = field(default_factory=lambda: _int("SESSION_MAX_AGE_S", 12 * 3600))
     # only members of this group may sign in (groups claim); empty = nobody may sign in
     oidc_allowed_group: str = field(default_factory=lambda: os.environ.get("OIDC_ALLOWED_GROUP", ""))
+    # HELIO_NOTIFY=false: no notifications at all (a second instance running in parallel to the
+    # one that reports, e.g. the cluster before the switch); the test button still sends
+    notify: bool = field(default_factory=lambda: _bool("HELIO_NOTIFY", True))
     smtp_host: str = field(default_factory=lambda: os.environ.get("SMTP_HOST", ""))
     smtp_port: int = field(default_factory=lambda: _int("SMTP_PORT", 25))
     smtp_username: str = field(default_factory=lambda: os.environ.get("SMTP_USERNAME", ""))

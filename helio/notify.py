@@ -109,6 +109,9 @@ class Notifier:
         return [cls(conf.get(name, {}), self.config) for name, cls in CHANNELS.items()]
 
     async def notify(self, rule: str, subject: str, text: str, force: bool = False) -> dict[str, str]:
+        if not force and not self.config.notify:
+            log.info("Benachrichtigung unterdrückt (HELIO_NOTIFY=false): %s", subject)
+            return {}
         conf = self.get_conf()
         if not force and not conf.get("rules", {}).get(rule):
             return {}

@@ -6,6 +6,7 @@ Used as the default household price until a fixed price is entered:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from typing import Any
@@ -45,11 +46,15 @@ async def fetch_prices(db: Database, url: str, zone: ZoneInfo, days_back: int = 
         r = await client.get(url, params=params)
         r.raise_for_status()
         rows = parse_price_response(r.json())
+    await asyncio.to_thread(store_prices, db, rows)  # off the event loop
+    return len(rows)
+
+
+def store_prices(db: Database, rows: list[tuple[int, float]]) -> None:
     with db.tx() as conn:
         conn.executemany(
             "INSERT INTO prices (ts, eur_mwh) VALUES (?, ?) ON CONFLICT(ts) DO UPDATE SET eur_mwh=excluded.eur_mwh", rows
         )
-    return len(rows)
 
 
 def household_ct(eur_mwh: float | None, tariff: dict[str, Any]) -> float:

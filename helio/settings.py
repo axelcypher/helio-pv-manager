@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
+import time
+import uuid
 from typing import Any
 
 from .config import Config
@@ -160,6 +163,14 @@ class Settings:
         self._defaults = defaults(config)
         self._cache: dict[str, Any] | None = None
         self._listeners: list = []
+        # other replicas change settings too: every save bumps settings_version, and the
+        # cache is checked against it at most once a second
+        self._version: str | None = None
+        self._checked = 0.0
+        # a cluster checks for saves on other replicas in a background thread (app.py)
+        self.background = False
+        # requests read settings from worker threads: one reload (and one round of listeners)
+        self._reload_lock = threading.RLock()
 
     def _db_key(self, key: str) -> str:
         """The simulated device list is stored apart, so switching off the simulation brings
@@ -169,8 +180,53 @@ class Settings:
     def on_change(self, callback) -> None:
         self._listeners.append(callback)
 
-    def all(self) -> dict[str, Any]:
+    def _stored_version(self) -> str:
+        row = self.db.one("SELECT value FROM meta WHERE key='settings_version'")
+        return row["value"] if row else "0"
+
+    def refresh(self) -> None:
+        """The background check (app, cluster): a reload when another replica saved."""
         if self._cache is None:
+            self.all()
+        self._check_remote(force=True)
+
+    def _check_remote(self, force: bool = False) -> None:
+        """Reload when another replica saved; listeners hear about every changed key."""
+        if self.background and not force:
+            return  # checked by the app off the request and event-loop threads
+        now = time.monotonic()
+        if self._cache is None or now - self._checked < 1.0:
+            return
+        if not self._reload_lock.acquire(blocking=False):
+            return  # another thread is checking; serve the cached settings
+        try:
+            self._check_remote_locked(now)
+        finally:
+            self._reload_lock.release()
+
+    def _check_remote_locked(self, now: float) -> None:
+        if self._cache is None or now - self._checked < 1.0:
+            return
+        self._checked = now
+        try:
+            version = self._stored_version()
+        except Exception:  # noqa: BLE001 - keep serving the cached settings
+            return
+        if version == self._version:
+            return
+        old = self._cache
+        self._cache = None
+        new = self.all()
+        for key in new:
+            if old.get(key) != new.get(key):
+                for callback in self._listeners:
+                    callback(key)
+
+    def all(self) -> dict[str, Any]:
+        self._check_remote()
+        if self._cache is None:
+            self._version = self._stored_version()
+            self._checked = time.monotonic()
             rows = {r["key"]: json.loads(r["value"]) for r in self.db.query("SELECT key, value FROM settings")}
             stored = {k: v for k, v in rows.items() if k not in SIM_APART and not k.endswith("@sim")}
             for key in SIM_APART:
@@ -196,13 +252,25 @@ class Settings:
     def set(self, key: str, value: Any) -> Any:
         if key not in self._defaults:
             raise KeyError(key)
-        current = self.get(key)
-        if isinstance(value, dict) and isinstance(current, dict):
-            value = _unmask(_merge(current, value), current)
-        self.db.execute(
-            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (self._db_key(key), json.dumps(value)),
-        )
+        with self.db.tx() as conn:
+            # merge onto what is stored now, inside the write lock: two partial saves on
+            # different replicas at the same time both take effect
+            self._cache = None
+            current = self.get(key)
+            if isinstance(value, dict) and isinstance(current, dict):
+                value = _unmask(_merge(current, value), current)
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self._db_key(key), json.dumps(value)),
+            )
+            # a fresh value, never a counter: a save rolled back by an outer transaction (a
+            # replaced leader) leaves this replica with a version no commit can repeat, so the
+            # next check sees the stored one differ and reloads
+            version = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('settings_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (version,),
+            )
         self._cache = None
         for callback in self._listeners:
             callback(key)

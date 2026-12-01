@@ -5,3 +5,5 @@ authlib==1.9.10
 httpx==0.29.0
 itsdangerous==2.2.0
 python-multipart==0.0.34
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3

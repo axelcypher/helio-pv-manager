@@ -305,7 +305,7 @@ class ChargeController:
         timeout = effective_timeout(conf, self.wallbox_identity())
         readback = wb_values.get("comm_timeout_s")
         if not st.timeout_set and readback is not None:
-            self._remember_original_timeout(int(readback))
+            await asyncio.to_thread(self._remember_original_timeout, int(readback))
         differs = readback is not None and int(readback) != timeout
         self.timeout_mismatch = self.timeout_mismatch + 1 if differs else 0
         if not st.timeout_set or (differs and self.timeout_mismatch <= 3):
@@ -361,7 +361,7 @@ class ChargeController:
             if self.storage is None:
                 raise RuntimeError(f"Batteriesperre auf {self.hold_device} noch aktiv, Speicher nicht mehr eingerichtet")
             log.warning("Batteriesperre von %s verworfen (anderer Speicher konfiguriert)", self.hold_device)
-            self._persist_hold(False)
+            await asyncio.to_thread(self._persist_hold, False)
         if self.storage is None:
             return
         # on a hybrid (Sunny Tripower SE) the external setpoint limits the whole AC output, PV
@@ -403,7 +403,7 @@ class ChargeController:
         assert self.storage is not None
         await self.storage.conn.write(SMA_REG_SETPOINT, [0, 0])
         await self.storage.conn.write(SMA_REG_CTRL, [0, 802])
-        self._persist_hold(True)
+        await asyncio.to_thread(self._persist_hold, True)
 
     async def _release_storage(self) -> None:
         """Back to the storage's own control; the hold flag stays until the write worked.
@@ -412,7 +412,7 @@ class ChargeController:
         if not self.storage_writable():
             raise RuntimeError("Batteriesperre aktiv, aber Schreiben auf den Speicher nicht erlaubt")
         await self.storage.conn.write(SMA_REG_CTRL, [0, 803])
-        self._persist_hold(False)
+        await asyncio.to_thread(self._persist_hold, False)
 
     async def restore(self) -> None:
         """Back to "wie bisher": fallback current, battery released. Called on shutdown and
@@ -425,7 +425,7 @@ class ChargeController:
                     self.state.written_a = conf["fallback_a"]
                     # the charger's own timeout only when the test proved a timeout harmless;
                     # otherwise 65535 s stays (a short timeout could pause the car)
-                    original = self._original_timeout() if self.timeout_safe(conf) is True else None
+                    original = await asyncio.to_thread(self._original_timeout) if self.timeout_safe(conf) is True else None
                     if original is not None:
                         await self.wallbox.set_comm_timeout(original)
                         self.state.timeout_set = False

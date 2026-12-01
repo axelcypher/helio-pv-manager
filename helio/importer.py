@@ -412,6 +412,9 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
     inverter_buckets: dict[int, dict[str, float]] = {}
     previous: int | None = None
     used = 0
+    # the interval still running (and anything later) belongs to the live recording: an
+    # import row there would be added to what the leader books when it closes the bucket
+    open_from = int(time.time()) // BUCKET * BUCKET
     for rec in records:
         when = rec["when"]
         if not isinstance(when, datetime):
@@ -437,6 +440,8 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
         parts = max(1, minutes * 60 // BUCKET)
         for p in range(parts):
             ts = (start + p * BUCKET) // BUCKET * BUCKET
+            if ts >= open_from:
+                continue
             acc = buckets.setdefault(ts, {})
             for fld, v in energies.items():
                 acc[fld] = acc.get(fld, 0.0) + v / parts
@@ -445,26 +450,30 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
                 inv_acc[dev] = inv_acc.get(dev, 0.0) + v / parts
             if "soc" in rec:
                 socs[ts] = rec["soc"][0]
-    days: set[str] = set()
-    with db.tx():
-        for ts, energies in sorted(buckets.items()):
-            if measured("samples", "ts", ts):
-                continue
-            # an estimated row goes as a whole, also the fields the export does not carry
-            for table in ("samples", "inverter_samples", "input_samples"):
-                db.execute(f"DELETE FROM {table} WHERE ts=? AND source=?", (ts, ESTIMATE))
-            row: dict[str, Any] = {"ts": ts, "source": "import"}
-            for fld, v in energies.items():
-                row[f"{fld}_wh"] = round(v, 2)
-                row[f"{fld}_w"] = round(v / (BUCKET / 3600), 1)
-            if ts in socs:
-                row["soc"] = socs[ts]
-            ev_pv, ev_bat = split_ev(row.get("pv_wh", 0), row.get("load_wh", 0), row.get("ev_wh", 0), row.get("bat_discharge_wh", 0))
-            row["ev_pv_wh"], row["ev_bat_wh"] = round(ev_pv, 2), round(ev_bat, 2)
-            invs = {dev: (round(v, 2), round(v / (BUCKET / 3600), 1)) for dev, v in inverter_buckets.get(ts, {}).items()}
-            write_sample(db, row, invs)
-            days.add(local_day(ts, zone))
-        for day in days:
+    # one short transaction per day (not one for the whole file): with several replicas the
+    # leader books every few seconds under the same write lock and must not wait for minutes
+    by_day: dict[str, list[int]] = {}
+    for ts in sorted(buckets):
+        by_day.setdefault(local_day(ts, zone), []).append(ts)
+    for day, stamps in by_day.items():
+        with db.tx():
+            for ts in stamps:
+                energies = buckets[ts]
+                if measured("samples", "ts", ts):
+                    continue
+                # an estimated row goes as a whole, also the fields the export does not carry
+                for table in ("samples", "inverter_samples", "input_samples"):
+                    db.execute(f"DELETE FROM {table} WHERE ts=? AND source=?", (ts, ESTIMATE))
+                row: dict[str, Any] = {"ts": ts, "source": "import"}
+                for fld, v in energies.items():
+                    row[f"{fld}_wh"] = round(v, 2)
+                    row[f"{fld}_w"] = round(v / (BUCKET / 3600), 1)
+                if ts in socs:
+                    row["soc"] = socs[ts]
+                ev_pv, ev_bat = split_ev(row.get("pv_wh", 0), row.get("load_wh", 0), row.get("ev_wh", 0), row.get("bat_discharge_wh", 0))
+                row["ev_pv_wh"], row["ev_bat_wh"] = round(ev_pv, 2), round(ev_bat, 2)
+                invs = {dev: (round(v, 2), round(v / (BUCKET / 3600), 1)) for dev, v in inverter_buckets.get(ts, {}).items()}
+                write_sample(db, row, invs)
             refresh_day(db, day, zone)
     if buckets:
         # estimated gaps this import covered only partly: book their rest again
