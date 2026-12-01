@@ -10,15 +10,24 @@ export function power(w) {
   return `${n0.format(w)} W`
 }
 
-export function energy(wh, digits) {
+export function energy(wh) {
   if (wh == null) return '–'
   const a = Math.abs(wh)
   if (a >= 1e6) return `${n2.format(wh / 1e6)} MWh`
-  if (a >= 1000) return `${(digits === undefined ? (a >= 100000 ? n0 : n1) : nf(digits)).format(wh / 1000)} kWh`
+  if (a >= 1000) return `${(a >= 100000 ? n0 : n1).format(wh / 1000)} kWh`
   return `${n0.format(wh)} Wh`
 }
 
-export const kwh = (wh, d = 1) => (wh == null ? '–' : `${nf(d).format(wh / 1000)} kWh`)
+// one rule for every energy figure in the app, so the same value never shows two ways:
+// below 1 kWh in Wh, one decimal below 100 kWh, whole kWh above, MWh from 1,000 kWh
+export const kwh = (wh) => energy(wh)
+
+// avoided CO₂ the same way everywhere: one decimal below 100 kg, whole kg above, t from 1,000 kg
+export function co2(grams) {
+  if (grams == null || Number.isNaN(grams)) return '–'
+  if (grams >= 1e6) return `${n2.format(grams / 1e6)} t`
+  return `${(grams >= 100000 ? n0 : n1).format(grams / 1000)} kg`
+}
 export const eur = (v) => (v == null ? '–' : new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(v))
 export const pct = (v) => (v == null ? '–' : `${n0.format(v * 100)} %`)
 
@@ -64,4 +73,10 @@ export function bytes(b) {
   if (b >= 1073741824) return `${num(b / 1073741824, 2)} GB`
   if (b >= 1048576) return `${num(b / 1048576, 1)} MB`
   return `${num(b / 1024)} KB`
+}
+
+/** Specific yield in kWh/kWp, one rule for every page. */
+export function specific(wh, kwp) {
+  const v = (wh || 0) / 1000 / kwp
+  return `${num(v, v < 10 ? 2 : v < 100 ? 1 : 0)} kWh/kWp`
 }

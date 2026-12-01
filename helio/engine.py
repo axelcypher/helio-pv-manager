@@ -17,6 +17,9 @@ from . import cluster
 from .controller import de, device_identity, fallback_verified, MODES, ChargeController, ControlState
 from .db import ENERGY_FIELDS, Database
 from .devices import DRIVERS, AbbTerraAC, Driver, SmaEnergyMeter, SmaHybrid, SmaInverter, SmaStorage, make_driver
+import httpx
+
+from .analysis import CHANNEL_DAYS, Analysis, NoPlanes, ChannelRecorder, _meta_get, _meta_put, _short_error, fetch_expected, fetch_forecast, has_location, plane_key
 from .energy import Accumulator
 from .notify import Notifier
 from .prices import fetch_prices, household_ct
@@ -74,6 +77,11 @@ class Engine:
         self._bg: set[asyncio.Task] = set()
         self.notifier = Notifier(config, lambda: self.settings.get("notifications"))
         self.stats = Stats(db, self.zone, lambda: self.settings.get("tariff"))
+        self.analysis = Analysis(db, self.zone, self.settings.get)
+        self.analysis.weather_enabled = config.fetch_weather
+        self.analysis.with_extra = self.stats._with_extra
+        self.channels = ChannelRecorder(db, self.source)
+        self.weather_status: dict[str, Any] = {}
         # the five minutes not yet written count on every page (day, month, year, total)
         self.stats.live_extra = self.live_bucket
         self.live: dict[str, Any] = {}
@@ -214,7 +222,7 @@ class Engine:
         if self.publish_live:
             self._take_over_tests()
 
-        loops = [(self._poll_loop, "poll"), (self._price_loop, "prices"), (self._daily_loop, "daily")]
+        loops = [(self._poll_loop, "poll"), (self._price_loop, "prices"), (self._daily_loop, "daily"), (self._weather_loop, "weather")]
         if self.publish_live:
             loops.append((self._command_loop, "commands"))
         self.tasks = [self._supervised(fn, name) for fn, name in loops]
@@ -291,6 +299,7 @@ class Engine:
         self._built_conf = {}
         self._rebuild = True
         self.accumulator = Accumulator(self.db, self.zone, self.source, battery_wh=self._battery_wh)
+        self.channels = ChannelRecorder(self.db, self.source)
         self.session = None
         self.was_plugged, self.was_charging = None, False
 
@@ -427,6 +436,11 @@ class Engine:
         """One sample into the bookkeeping and the hand-over entry, in one transaction (in a
         cluster): a closed row and the entry that says it is closed commit together."""
         self.accumulator.add(now, snap)
+        try:
+            self.channels.add(now, [(d.id, d.state.values if d.state.online else None) for d in self.drivers])
+        except Exception:  # noqa: BLE001 - the free charts must never stop the bookkeeping
+            log.exception("Messwerte für die Analyse nicht gespeichert")
+            self.channels.acc = {}
         checkpoint = self.accumulator.checkpoint()
         if checkpoint is not None:
             self._put_runtime(self._bucket_key, json.dumps(checkpoint), int(now * 1000))
@@ -1139,6 +1153,53 @@ class Engine:
                 continue
             await asyncio.sleep(3600)
 
+    async def _weather_loop(self) -> None:
+        """Yield forecast (Open-Meteo, hourly) and expected yield (PVGIS, monthly or when the
+        location or a roof area changes); both only with the site's coordinates. The loop
+        looks every minute, so a new location or roof area is fetched right away; a failed
+        fetch waits (10 minutes, a day when PVGIS refuses the place)."""
+        if not self.config.fetch_weather:
+            return
+        retry = {"forecast": {}, "expected": {}}  # name -> {"key", "at"}
+        errors: dict[str, str | None] = {"forecast": None, "expected": None}
+
+        def due(name: str, key: str) -> bool:
+            r = retry[name]
+            return r.get("key") != key or time.time() >= r.get("at", 0)
+
+        while self.leading:
+            site, roofs = self.settings.get("site") or {}, self.settings.get("roofs") or []
+            if has_location(site):
+                key = plane_key(site, roofs)
+                changed = False
+                f = await asyncio.to_thread(_meta_get, self.db, "forecast")
+                if (not f or f.get("key") != key or time.time() - f.get("fetched", 0) > 3600) and due("forecast", key):
+                    changed = True
+                    try:
+                        await fetch_forecast(self.db, site, roofs, self.zone)
+                        errors["forecast"], retry["forecast"] = None, {}
+                    except Exception as exc:  # noqa: BLE001 - try again later
+                        errors["forecast"], retry["forecast"] = _short_error(exc), {"key": key, "at": time.time() + 600}
+                        log.warning("Wetterprognose nicht abrufbar: %s", exc)
+                e = await asyncio.to_thread(_meta_get, self.db, "expected_yield")
+                if (not e or e.get("key") != key or time.time() - e.get("fetched", 0) > 30 * 86400) and due("expected", key):
+                    changed = True
+                    try:
+                        await fetch_expected(self.db, site, roofs)
+                        errors["expected"], retry["expected"] = None, {}
+                    except Exception as exc:  # noqa: BLE001
+                        # PVGIS rejects some places for good (sea, outside its maps): then only daily
+                        client_error = isinstance(exc, NoPlanes) or (
+                            isinstance(exc, httpx.HTTPStatusError) and 400 <= exc.response.status_code < 500 and exc.response.status_code != 429)
+                        errors["expected"] = _short_error(exc)
+                        retry["expected"] = {"key": key, "at": time.time() + (86400 if client_error else 600)}
+                        log.warning("Ertragserwartung (PVGIS) nicht abrufbar: %s", exc)
+                if changed:
+                    self.weather_status = {"last": time.time(), **errors}
+                    # for every replica's UI
+                    await asyncio.to_thread(_meta_put, self.db, "weather_status", self.weather_status)
+            await asyncio.sleep(60)
+
     def _once_per_day(self, key: str, day: str) -> bool:
         """True for the first caller of the day across restarts and leader changes."""
         self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, '')", (key,))
@@ -1179,6 +1240,10 @@ class Engine:
             out["samples"] = self.db.execute("DELETE FROM samples WHERE ts < ?", (cutoff,)).rowcount
             self.db.execute("DELETE FROM inverter_samples WHERE ts < ?", (cutoff,))
             self.db.execute("DELETE FROM input_samples WHERE ts < ?", (cutoff,))
+        # device channels are only for looking into recent behaviour: at most CHANNEL_DAYS,
+        # also when the five-minute values are kept forever
+        days = min(int(r.get("samples_days") or CHANNEL_DAYS), CHANNEL_DAYS)
+        self.db.execute("DELETE FROM channel_samples WHERE ts < ?", (int(time.time()) - days * 86400,))
         if r.get("events_days"):
             cutoff = int(time.time()) - int(r["events_days"]) * 86400
             out["events"] = self.db.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount
@@ -1202,6 +1267,6 @@ class Engine:
         out = {}
         self.stats._orientation = None
         with self.db.tx() as conn:
-            for table in ("samples", "inverter_samples", "input_samples", "daily", "inverter_daily", "input_daily", "events", "ev_sessions"):
+            for table in ("samples", "inverter_samples", "input_samples", "daily", "inverter_daily", "input_daily", "events", "ev_sessions", "channel_samples"):
                 out[table] = conn.execute(f"DELETE FROM {table} WHERE source=?", (source,)).rowcount
         return out

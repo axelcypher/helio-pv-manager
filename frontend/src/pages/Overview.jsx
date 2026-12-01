@@ -7,7 +7,7 @@ import { dayOption, estimatedRanges } from '../components/options'
 import { rangeText } from './History'
 
 import { Card, Kpi, Tile, Num, SplitBar, DataGapNotice } from '../components/ui'
-import { power, kwh, energy, num, ago, eur, pct } from '../format'
+import { power, kwh, energy, num, ago, eur, pct, specific, co2 as co2Text } from '../format'
 
 
 const MODE_SHORT = { off: 'Aus', pv: 'Nur Sonne', minpv: 'Sonne + Netz', now: 'Schnell' }
@@ -18,8 +18,13 @@ export function Overview({ live, site }) {
   const [month] = useApi('/api/history/month', [], 300000)
   const [year] = useApi('/api/history/year', [], 900000)
   const [total] = useApi('/api/history/total', [], 900000)
+  const [bounds] = useApi('/api/history/bounds', [], 3600000)
+  // "gesamt" means since Helio has data, not since the plant was built
+  const since = bounds?.first ? `seit ${new Date(bounds.first + 'T12:00:00').toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric', year: '2-digit' })}` : 'gesamt'
+  const yearSince = bounds?.first && bounds.first.slice(0, 4) === String(new Date().getFullYear()) && bounds.first.slice(5) !== '01-01' ? `Dieses Jahr, ${since}` : 'Aktuelles Jahr'
   const [roofs] = useApi('/api/roofs', [], 15000)
-  const option = useMemo(() => (day ? dayOption(day, { compact: true, simple: true }) : null), [day])
+  const [fc] = useApi('/api/forecast', [], 900000)
+  const option = useMemo(() => (day ? dayOption(day, { compact: true, simple: true, forecast: fc?.available ? fc.hourly : null }) : null), [day, fc])
   const t = live?.today || {}
   const directPv = Math.max(0, (t.pv_wh || 0) - (t.export_wh || 0) - (t.bat_charge_wh || 0))
   const kwp = site?.pv_kwp || 0
@@ -46,14 +51,20 @@ export function Overview({ live, site }) {
           <Gauge watts={live?.pv_w} kwp={kwp} />
           <div class="minis">
             <Mini label="Heute" total={energy(t.pv_wh)} data={day ? (day.points || []).map((p) => p.pv_w || 0) : null} kind="area" />
+            {fc?.available && (
+              <dl class="forecast-row">
+                <div><dt>Prognose heute</dt><dd><Num text={kwh(fc.today_wh)} /></dd></div>
+                <div><dt>morgen</dt><dd><Num text={kwh(fc.tomorrow_wh)} /></dd></div>
+              </dl>
+            )}
             {month && (month.buckets || []).filter((b) => b.pv_wh > 0).length > 1 && <Mini label="Aktueller Monat" total={energy(month?.totals?.pv_wh)} data={(month.buckets || []).map((b) => b.pv_wh || 0)} />}
-            {year && (year.buckets || []).filter((b) => b.pv_wh > 0).length > 1 && <Mini label="Aktuelles Jahr" total={energy(year?.totals?.pv_wh)} data={(year.buckets || []).map((b) => b.pv_wh || 0)} />}
-            {month && (month.buckets || []).filter((b) => b.pv_wh > 0).length <= 1 && <p class="faint small">Monats- und Jahresvergleich erscheinen, sobald Helio mehr als einen Tag aufgezeichnet hat.</p>}
+            {year && (year.buckets || []).filter((b) => b.pv_wh > 0).length > 1 && <Mini label={yearSince} total={energy(year?.totals?.pv_wh)} data={(year.buckets || []).map((b) => b.pv_wh || 0)} plain={(year.buckets || []).filter((b) => b.pv_wh > 0).length < 3} />}
+            {month && year && (month.buckets || []).filter((b) => b.pv_wh > 0).length <= 1 && (year.buckets || []).filter((b) => b.pv_wh > 0).length <= 1 && <p class="faint small">Monats- und Jahresvergleich erscheinen, sobald Helio mehr als einen Tag aufgezeichnet hat.</p>}
           </div>
         </div>
       </Card>
 
-      <RoofsCard data={roofs} />
+      <RoofsCard data={roofs} pvWh={t?.pv_wh} />
 
       <Card title="Status" class="c-3" href="#/ereignisse">
         <ul class="status-list">
@@ -84,11 +95,11 @@ export function Overview({ live, site }) {
       <Card title="Nutzen" class="c-3" href="#/finanzen">
           <div class="kpi-row">
             <Kpi value={eur(day?.finance?.benefit_eur)} label="gespart und vergütet heute" />
-            <Kpi value={eur(total?.finance?.benefit_eur)} label="gesamt" size="sm" align="right" />
+            <Kpi value={eur(total?.finance?.benefit_eur)} label={since} size="sm" align="right" />
           </div>
           <div class="kpi-row" style={{ marginTop: 'var(--s4)' }}>
-            <Kpi value={t.pv_wh != null ? `${num((t.pv_wh / 1000) * co2 / 1000, 1)} kg` : '–'} label="CO₂ vermieden heute" />
-            <Kpi value={totalPv == null ? '–' : (totalPv / 1000) * co2 < 1e6 ? `${num((totalPv / 1000) * co2 / 1000, 0)} kg` : `${num((totalPv / 1000) * co2 / 1e6, 2)} t`} label="gesamt" size="sm" align="right" />
+            <Kpi value={t.pv_wh != null ? co2Text((t.pv_wh / 1000) * co2) : '–'} label="CO₂ vermieden heute" />
+            <Kpi value={totalPv == null ? '–' : co2Text((totalPv / 1000) * co2)} label={since} size="sm" align="right" />
           </div>
           <div class="faint small" style={{ marginTop: 'var(--s3)' }}>Gespart wird, wenn eigener Strom statt Netzstrom genutzt wird; dazu kommt die Vergütung für eingespeisten Strom{day?.finance?.estimated ? ' (geschätzt)' : ''}. CO₂: {num(co2)} g je kWh Netzstrom</div>
         </Card>
@@ -114,12 +125,16 @@ export function Overview({ live, site }) {
           <div class="c-6">
             <div class="split-title">Verbrauch {kwh(t.load_wh)}</div>
             <SplitBar format={(v) => kwh(v)} parts={[
-              { label: 'aus PV', value: directPv, color: COLORS.pv },
+              // what the meters do not explain otherwise came from the panels, so the parts add up to the total
+              { label: 'aus PV', value: Math.max(0, (t.load_wh || 0) - (t.bat_discharge_wh || 0) - (t.import_wh || 0)), color: COLORS.pv },
               { label: 'aus Batterie', value: t.bat_discharge_wh, color: COLORS.discharge },
               { label: 'aus Netz', value: t.import_wh, color: COLORS.import },
             ]} />
           </div>
         </div>
+        {Math.abs(directPv - Math.max(0, (t.load_wh || 0) - (t.bat_discharge_wh || 0) - (t.import_wh || 0))) > Math.max(200, (t.load_wh || 0) * 0.03) && (
+          <div class="faint small" style={{ marginTop: 'var(--s4)' }}>„Direkt genutzt“ und „aus PV“ weichen heute voneinander ab, weil für einen Teil des Tages Messwerte fehlen oder geschätzt sind.</div>
+        )}
         {live?.price_ct != null && <div class="faint small" style={{ marginTop: 'var(--s4)' }}>Strompreis jetzt: {num(live.price_ct, 1)} ct/kWh ({PRICE_KIND[live.price_kind] || 'geschätzt'})</div>}
       </Card>
     </div>
@@ -179,7 +194,8 @@ function splitPower(w) {
 
 /** Tiny chart without axes: area for a day, bars for month and year. Bars need at least
  *  two periods to compare; before that a short note stands in their place. */
-function Mini({ label, total, data, kind = 'bar', unit }) {
+// plain: label and total only, while a chart of one or two bars would mean nothing
+function Mini({ label, total, data, kind = 'bar', unit, plain = false }) {
   const sparse = data && (kind === 'bar' ? data.length < 2 : !data.some((v) => v > 0))
   const option = useMemo(() => {
     if (!data) return null
@@ -199,7 +215,7 @@ function Mini({ label, total, data, kind = 'bar', unit }) {
   return (
     <div class="mini">
       <div>
-        {!data ? <div class="skeleton" style={{ height: 46 }} />
+        {plain ? null : !data ? <div class="skeleton" style={{ height: 46 }} />
           : sparse ? <div class="mini-empty faint small">{kind === 'bar' ? `Vergleich ab dem zweiten ${unit}` : 'noch keine Erzeugung'}</div>
           : <Chart option={option} height={46} />}
         <div class="mini-label">{label}</div>
@@ -236,7 +252,7 @@ function BatteryCard({ live, site }) {
   )
 }
 
-function RoofsCard({ data }) {
+function RoofsCard({ data, pvWh }) {
   const areas = data?.areas || []
   if (data && !data.configured && areas.length) {
     const now = areas.reduce((x, a) => x + (a.power_w || 0), 0)
@@ -267,12 +283,15 @@ function RoofsCard({ data }) {
               <div class="roof-bar" aria-hidden="true"><span style={{ width: `${((a.power_w || 0) / sum) * 100}%` }} title="Anteil an der aktuellen Erzeugung" /></div>
               <div class="roof-meta">
                 <span>heute {kwh(a.today_wh)}</span>
-                {a.kwp > 0 && <span>{num((a.today_wh || 0) / 1000 / a.kwp, 2)} kWh/kWp</span>}
+                {a.kwp > 0 && <span>{specific(a.today_wh, a.kwp)}</span>}
                 {(a.orientation || a.suggestion) && !named(a, a.orientation || a.suggestion) && <span class="chip">{a.orientation || `vermutlich ${a.suggestion}`}</span>}
               </div>
             </li>
           ))}
         </ul>
+      )}
+      {areas.length > 0 && pvWh > 0 && areas.reduce((x, a) => x + (a.today_wh || 0), 0) < pvWh * 0.98 && (
+        <p class="faint small" style={{ marginTop: 'var(--s3)' }}>Zusammen {kwh(areas.reduce((x, a) => x + (a.today_wh || 0), 0))} von {kwh(pvWh)} Erzeugung: für einen Teil des Tages gibt es keine Werte je Dachfläche (Lücke oder Import).</p>
       )}
     </Card>
   )

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks'
 import { api, useApi } from '../api'
 import { Card, Field, Toggle, Notice, Segmented, Stat, DecimalInput } from '../components/ui'
-import { num, dateTime, ago, bytes } from '../format'
+import { num, kwh, dateTime, ago, bytes } from '../format'
 import { ThemeSwitch } from '../theme'
 
 const SECTIONS = [['geraete', 'Geräte'], ['daecher', 'Dachflächen'], ['tarif', 'Tarif'], ['benachrichtigungen', 'Benachrichtigungen'], ['import', 'Import'], ['system', 'System']]
@@ -36,7 +36,7 @@ export function SettingsPage({ live, params }) {
   )
 }
 
-const ORIENTATIONS = ['', 'Ost', 'Südost', 'Süd', 'Südwest', 'West', 'Nord']
+const ORIENTATIONS = ['', 'Nordost', 'Ost', 'Südost', 'Süd', 'Südwest', 'West', 'Nordwest', 'Nord']
 
 function slug(name, taken) {
   const base = (name || 'dach').toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24).replace(/-$/, '') || 'dach'
@@ -54,6 +54,38 @@ function fmtInput(i) {
 }
 
 /** Named roof areas: which inverter inputs feed which roof. */
+/** Coordinates for the forecast (Open-Meteo) and the expected yield (PVGIS); a postcode or
+ *  place name is enough, nothing more precise is needed. */
+function Location({ site, setSite }) {
+  const [q, setQ] = useState('')
+  const [hits, setHits] = useState(null)
+  const [err, setErr] = useState(null)
+  const search = (e) => {
+    e.preventDefault()
+    setErr(null)
+    api(`/api/geocode?q=${encodeURIComponent(q.trim())}`).then((r) => setHits(r.results)).catch((x) => setErr(x.message))
+  }
+  return (
+    <div class="location">
+      <div class="form-grid">
+        <Field label="Breitengrad" hint="für Wetterprognose und Ertragserwartung"><DecimalInput optional min={-90} max={90} value={site.lat} onValue={(v) => setSite((x) => ({ ...x, lat: v }))} /></Field>
+        <Field label="Längengrad"><DecimalInput optional min={-180} max={180} value={site.lon} onValue={(v) => setSite((x) => ({ ...x, lon: v }))} /></Field>
+      </div>
+      <form class="inline-search" onSubmit={search}>
+        <input value={q} placeholder="Postleitzahl oder Ort suchen" aria-label="Postleitzahl oder Ort" maxLength={80} onInput={(e) => setQ(e.currentTarget.value)} />
+        <button class="btn small" disabled={q.trim().length < 2}>Suchen</button>
+      </form>
+      {err && <div class="notice error small">{err}</div>}
+      {hits && (hits.length ? (
+        <ul class="plain-list">
+          {hits.map((h) => <li><button type="button" class="link" onClick={() => { setSite((x) => ({ ...x, lat: h.lat, lon: h.lon })); setHits(null) }}>{h.name}</button> <span class="faint small">{num(h.lat, 2)}, {num(h.lon, 2)}</span></li>)}
+        </ul>
+      ) : <p class="muted small">Nichts gefunden.</p>)}
+      <p class="faint small">Die Suche schickt den eingegebenen Text an den kostenlosen Dienst Open-Meteo; die Postleitzahl reicht. Für Prognose und Ertragserwartung gehen die Koordinaten und je Dachfläche Neigung und Ausrichtung an Open-Meteo und PVGIS (EU-Kommission), an PVGIS zusätzlich die kWp; keine Adresse.</p>
+    </div>
+  )
+}
+
 function Roofs({ roofs, buildings, save }) {
   const [ov] = useApi('/api/roofs', [], 15000)
   const [rows, setRows] = useState(roofs)
@@ -93,7 +125,7 @@ function Roofs({ roofs, buildings, save }) {
                   <tr key={i.id}>
                     <td class="st-title">{i.label}</td>
                     <td data-label="Jetzt" class="muted">{fmtInput(i)}</td>
-                    <td data-label="Heute" class="num">{i.today_wh != null ? `${num(i.today_wh / 1000, 1)} kWh` : '–'}</td>
+                    <td data-label="Heute" class="num">{kwh(i.today_wh)}</td>
                     <td data-label="Vermutete Richtung">{i.suggestion ? <span class="chip" title={i.shift_h != null ? `Schwerpunkt ${i.shift_h > 0 ? '+' : ''}${num(i.shift_h, 1)} h gegenüber der Gesamtanlage (relativ geschätzt)` : ''}>{i.suggestion}</span> : <span class="muted">noch unklar</span>}</td>
                     <td data-label="Dachfläche">{owner[i.id] != null ? rows[owner[i.id]].name : <span class="muted">nicht zugeordnet</span>}</td>
                   </tr>
@@ -114,7 +146,8 @@ function Roofs({ roofs, buildings, save }) {
                   {ORIENTATIONS.map((o) => <option key={o} value={o}>{o || 'keine Angabe'}</option>)}
                 </select>
               </Field>
-              <Field label="Leistung (kWp)" hint="optional"><DecimalInput optional min={0} max={100} value={r.kwp} onValue={(v) => upd(idx, { kwp: v })} /></Field>
+              <Field label="Leistung (kWp)" hint="für Ertrag je kWp, Erwartung und Prognose"><DecimalInput optional min={0} max={100} value={r.kwp} onValue={(v) => upd(idx, { kwp: v })} /></Field>
+              <Field label="Neigung (Grad)" hint="leer = 30°"><DecimalInput optional min={0} max={90} value={r.tilt} onValue={(v) => upd(idx, { tilt: v })} /></Field>
               <Field label="Gebäude" hint="für die Hausansicht">
                 <select value={r.building || ''} onChange={(e) => upd(idx, { building: e.currentTarget.value })}>
                   <option value="">keinem Gebäude</option>
@@ -141,7 +174,7 @@ function Roofs({ roofs, buildings, save }) {
         ))}
         <div class="btn-row">
           <button class="btn" onClick={add} disabled={rows.length >= 12}>Dachfläche hinzufügen</button>
-          <button class="btn primary" onClick={() => save('roofs', rows.map((r) => ({ ...r, name: r.name.trim(), kwp: r.kwp || null, orientation: r.orientation || null, building: r.building || null })))}>Dachflächen speichern</button>
+          <button class="btn primary" onClick={() => save('roofs', rows.map((r) => ({ ...r, name: r.name.trim(), kwp: r.kwp || null, tilt: r.tilt ?? null, orientation: r.orientation || null, building: r.building || null })))}>Dachflächen speichern</button>
         </div>
       </Card>
     </>
@@ -475,13 +508,14 @@ function System({ settings, meta, save }) {
           <Field label="Inbetriebnahme"><input type="date" value={site.commissioned || ''} onInput={(e) => setSite({ ...site, commissioned: e.currentTarget.value })} /></Field>
           <Field label="CO₂ je kWh Netzstrom (g)" hint="Umweltbundesamt, Strommix 2023: 380 g"><DecimalInput value={site.co2_g_per_kwh} onValue={(v) => setSite((x) => ({ ...x, co2_g_per_kwh: v }))} /></Field>
         </div>
+        <Location site={site} setSite={setSite} />
         <div class="btn-row"><button class="btn primary" onClick={() => save('site', site)}>Speichern</button></div>
       </Card>
-      <Card title="Simulationsdaten">
+      {meta.simulation && <Card title="Simulationsdaten">
         <p class="muted small">Werte aus dem Simulator sind markiert und lassen sich löschen, sobald die echten Geräte angebunden sind.</p>
         <button class="btn danger" onClick={purge}>Simulierte Daten löschen</button>
         {purged && <div class="muted small">Gelöscht: {Object.entries(purged).map(([k, v]) => `${PURGE_LABELS[k] || k}: ${num(v)}`).join(', ')}</div>}
-      </Card>
+      </Card>}
       <Card title="Darstellung">
         <ThemeSwitch />
       </Card>

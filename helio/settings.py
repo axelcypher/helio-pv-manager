@@ -59,7 +59,8 @@ def defaults(config: Config) -> dict[str, Any]:
     return {
         # co2: g CO2 per kWh grid electricity avoided by own generation (UBA, German mix 2023)
         # example plant
-        "site": {"name": "der Anlage", "pv_kwp": 10.0, "battery_kwh": 10.0, "commissioned": "", "co2_g_per_kwh": 380},
+        # lat/lon: postcode precision is enough for weather and expected yield (PVGIS, Open-Meteo)
+        "site": {"name": "der Anlage", "pv_kwp": 10.0, "battery_kwh": 10.0, "commissioned": "", "co2_g_per_kwh": 380, "lat": 52.0, "lon": 10.0},
         # named roof areas, each a list of PV inputs ("<device>:A" / "<device>:B"); empty =
         # one area per input until the owner groups them (the app suggests the orientation)
         "roofs": [],

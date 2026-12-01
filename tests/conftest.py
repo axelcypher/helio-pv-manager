@@ -3,6 +3,8 @@ import itertools
 import os
 import sys
 
+os.environ.setdefault("HELIO_FETCH_WEATHER", "false")
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # HELIO_TEST_PG=postgresql://... runs the whole suite against Postgres: every

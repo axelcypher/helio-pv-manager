@@ -11,7 +11,7 @@ const TILE = {
   batterie: [320, 231], netz: [320, 409], auto: [287, 180],
 }
 // phones get a narrower drawing with smaller tiles, so the text keeps its size on screen
-function useNarrow() {
+export function useNarrow() {
   const q = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(max-width: 760px)') : null
   const [narrow, setNarrow] = useState(q ? q.matches : false)
   useEffect(() => {
@@ -65,7 +65,7 @@ function Label({ x, y, name, value, color, sub = [], anchor = 'start' }) {
   )
 }
 
-const fit = (s, width) => { const m = Math.max(6, Math.floor(width / 7.5)); return s.length > m ? `${s.slice(0, m - 1)}…` : s }
+const fit = (s, width) => { const m = Math.max(6, Math.floor(width / 8)); return s.length > m ? `${s.slice(0, m - 1)}…` : s }
 const shortName = (a) => { const s = a.orientation || String(a.name || ''); return s.length > 16 ? `${s.slice(0, 15)}…` : s }
 
 /** Group the roof areas by building; areas without a building go to an extra module tile. */
@@ -90,9 +90,13 @@ export function groupBuildings(roofs) {
 }
 
 export function HouseFlow({ live, roofs }) {
-  const W = useNarrow() ? 440 : 760
+  const narrow = useNarrow()
+  const W = narrow ? 440 : 680
   const CX = W / 2
   const f = W / 760
+  // the tiles are drawn smaller than the text needs room for, so the drawing stays low on
+  // the overview; labels keep their size
+  const k = narrow ? 0.74 : 0.78
   const ps = Math.max(f, 0.8) // particle scale: the phone drawing is shown nearly 1:1, so dots shrink less
   const buildings = groupBuildings(roofs)
   const n = Math.max(1, buildings.length)
@@ -107,12 +111,12 @@ export function HouseFlow({ live, roofs }) {
 
   // ---- top row: buildings with their label above
   // the outer buildings sit inside the grid and battery tiles, so their lines never pass the pylon
-  const sw = 124 * f
+  const sw = 124 * f * k
   // (the outer building's own lines spread around its centre by up to half their count in lanes)
   const spread = n > 1 ? Math.max(buildings[0].areas.length, buildings[n - 1].areas.length, 1) - 1 : 0
   const edge = n > 1 ? Math.max(0, (sw + LANE + (spread / 2) * LANE - W / (2 * n)) / (1 - 1 / n)) : 0
   const slot = (W - 2 * edge) / n
-  const tw = Math.min(170 * f, slot - 22)
+  const tw = Math.min(170 * f * k, slot - 22)
   const maxSub = Math.max(0, ...buildings.map((b) => (b.areas.length > 1 ? b.areas.length : 0)))
   const tileTop = 16 + 36 + 16 * maxSub + 6
   const top = buildings.map((b, i) => {
@@ -121,11 +125,11 @@ export function HouseFlow({ live, roofs }) {
     const watts = b.areas.reduce((s, a) => s + (a.power_w || 0), 0)
     return { ...b, kind, cx, x: cx - tw / 2, py: tileTop + plateY(kind, tw), h: tileH(kind, tw), watts }
   })
-  const rowBottom = tileTop + Math.max(...top.map((t) => t.h), 80)
+  const rowBottom = tileTop + Math.max(...top.map((t) => t.h), 80 * f * k)
 
   // ---- middle: the house as the hub
-  const hw = 270 * f
-  const houseTop = rowBottom + 18
+  const hw = 270 * f * k
+  const houseTop = rowBottom + 10
   const hy = houseTop + plateY('haupthaus', hw)
   const houseBottom = houseTop + tileH('haupthaus', hw)
 
@@ -149,37 +153,37 @@ export function HouseFlow({ live, roofs }) {
   // both sides start at the same lowest lane, so the outer feed points line up; with many
   // roof areas the lanes pack tighter and always stay above the grid and battery line
   const deep = Math.max(left.length, right.length) - 1
-  const lowest = hy + 40 * f - LANE // gridY - LANE
-  const pvLane = deep > 0 ? Math.min(LANE, (lowest - (hy - 60 * f)) / deep) : LANE
-  const base = Math.min(hy - 34 * f, lowest - deep * pvLane)
+  const lowest = hy + 40 * f * k - LANE // gridY - LANE
+  const pvLane = deep > 0 ? Math.min(LANE, (lowest - (hy - 60 * f * k)) / deep) : LANE
+  const base = Math.min(hy - 34 * f * k, lowest - deep * pvLane)
   const pvLines = [
     ...left.map((v, i) => ({ d: `M${v.x},${v.y0} V${base + (deep - i) * pvLane} H${CX - stop}`, watts: v.watts })),
     ...right.map((v, i) => ({ d: `M${v.x},${v.y0} V${base + (deep - i) * pvLane} H${CX + stop}`, watts: v.watts })),
-    ...mid.map((v) => ({ d: `M${v.x},${v.y0} V${hy - 12 * f}`, watts: v.watts })),
+    ...mid.map((v) => ({ d: `M${v.x},${v.y0} V${hy - 12 * f * k}`, watts: v.watts })),
   ]
 
   // ---- grid left, battery right, car below
-  const gridY = hy + 40 * f, batY = gridY // grid and battery on one height
+  const gridY = hy + 40 * f * k, batY = gridY // grid and battery on one height
   const gridTop = gridY - plateY('netz', sw)
   const batTop = batY - plateY('batterie', sw)
-  const cw = 190 * f
-  const carTop = houseBottom + 72
+  const cw = 190 * f * k
+  const carTop = houseBottom + 56
   const carY = carTop + plateY('auto', cw)
-  const H = Math.max(carTop + tileH('auto', cw), gridTop + tileH('netz', sw) + 70, batTop + tileH('batterie', sw) + 70) + 12
+  const H = Math.max(carTop + tileH('auto', cw), carY - 6 + 44 + 6, gridTop + tileH('netz', sw) + 70, batTop + tileH('batterie', sw) + 70) + 12
 
   // grid and battery end under the hub tile, short of its centre, so they never look joined
   const gx = CX - hw * 0.22, bx = CX + hw * 0.22
   const gridPath = imp > exp ? `M${sw / 2},${gridY} H${gx}` : `M${gx},${gridY} H${sw / 2}`
   const batPath = discharge > charge ? `M${W - sw / 2},${batY} H${bx}` : `M${bx},${batY} H${W - sw / 2}`
 
-  const roofText = (a) => { const p = power(a.power_w || 0); return `${fit(shortName(a), slot - p.length * 7.5 - 8)} ${p}` }
+  const roofText = (a) => { const p = power(a.power_w || 0); return `${fit(shortName(a), slot - p.length * 8 - 8)} ${p}` }
   return (
     <svg viewBox={`0 0 ${W} ${Math.round(H)}`} class="house-flow" role="img"
       aria-label={`Energiefluss: ${top.map((t) => `${t.name} ${power(t.watts)}`).join(', ')}, Haus ${power(house)}, Netz ${power(Math.max(imp, exp))}, Batterie ${soc != null ? `${Math.round(soc)} %` : '–'}, Auto ${power(ev)}`}>
       {pvLines.map((l, i) => <Line key={i} d={l.d} watts={l.watts} color="var(--c-pv)" scale={ps} cap={Math.min(pvLane, minLane) * 0.8} />)}
       <Line d={gridPath} scale={ps} cap={LANE * 0.8} watts={Math.max(imp, exp)} color={imp > exp ? 'var(--c-grid)' : 'var(--c-export)'} />
       <Line d={batPath} scale={ps} cap={LANE * 0.8} watts={Math.max(charge, discharge)} color="var(--c-bat)" />
-      <Line d={`M${CX},${hy + 12 * f} V${carY}`} watts={ev} color="var(--c-ev)" scale={ps} />
+      <Line d={`M${CX},${hy + 12 * f * k} V${carY}`} watts={ev} color="var(--c-ev)" scale={ps} />
 
       {top.map((t) => (
         <g key={t.id}>
@@ -195,7 +199,7 @@ export function HouseFlow({ live, roofs }) {
       <Tile kind="auto" x={CX - cw / 2} y={carTop} w={cw} />
 
       <Label x={6} y={gridTop + tileH('netz', sw) + 20} name="Netz" color={imp > exp ? 'var(--c-grid)' : 'var(--c-export)'} value={power(Math.max(imp, exp))}
-        sub={[imp > exp ? 'Bezug' : exp > 15 ? 'Einspeisung' : 'kein Austausch']} />
+        sub={[imp > exp && imp > 15 ? 'Bezug' : exp > 15 ? 'Einspeisung' : 'kein Austausch']} />
       <Label x={W - 6} anchor="end" y={batTop + tileH('batterie', sw) + 20} name="Batterie" color="var(--c-bat)" value={soc != null ? `${Math.round(soc)} %` : '–'}
         sub={[!batKnown ? 'nicht verfügbar' : charge > 15 ? `lädt ${power(charge)}` : discharge > 15 ? `entlädt ${power(discharge)}` : 'Ruhe']} />
       <Label x={CX + 16} y={houseBottom + 6} name="Haus" color="var(--c-home)" value={power(house)} sub={[live?.load_estimated ? 'geschätzt' : 'ohne Auto']} />

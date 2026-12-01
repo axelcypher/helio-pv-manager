@@ -120,7 +120,7 @@ def check_roofs(roofs: Any, device_ids: set[str] | None = None) -> None:
     ids: set[str] = set()
     used: set[str] = set()
     for roof in roofs:
-        if not isinstance(roof, dict) or set(roof) - {"id", "name", "inputs", "kwp", "orientation", "building"}:
+        if not isinstance(roof, dict) or set(roof) - {"id", "name", "inputs", "kwp", "orientation", "building", "tilt"}:
             raise Invalid("Jede Dachfläche braucht id, name und inputs")
         if not isinstance(roof.get("id"), str) or not _ID.match(roof["id"]) or roof["id"] in ids:
             raise Invalid("Jede Dachfläche braucht eine eindeutige ID (a-z, 0-9, _ -)")
@@ -141,8 +141,10 @@ def check_roofs(roofs: Any, device_ids: set[str] | None = None) -> None:
             used.add(inp)
         if "kwp" in roof and roof["kwp"] is not None and (not _is_number(roof["kwp"]) or not 0 < roof["kwp"] <= 100):
             raise Invalid(f"{name}: kWp 0 bis 100")
-        if "orientation" in roof and roof["orientation"] not in (None, "", "Ost", "Südost", "Süd", "Südwest", "West", "Nord"):
+        if "orientation" in roof and roof["orientation"] not in (None, "", "Ost", "Südost", "Süd", "Südwest", "West", "Nordwest", "Nord", "Nordost"):
             raise Invalid(f"{name}: unbekannte Ausrichtung")
+        if roof.get("tilt") is not None and (not _is_number(roof["tilt"]) or not 0 <= roof["tilt"] <= 90):
+            raise Invalid(f"{name}: Neigung 0 bis 90 Grad")
         if roof.get("building") is not None and (not isinstance(roof["building"], str) or not _ID.match(roof["building"])):
             raise Invalid(f"{name}: Gebäude-ID (a-z, 0-9, _ -)")
 
@@ -197,6 +199,11 @@ def check_setting(key: str, value: Any, defaults: dict[str, Any], device_ids: se
         _range(merged, "pv_kwp", 0, 1000, "Anlagenleistung (kWp)")
         _range(merged, "battery_kwh", 0, 1000, "Batteriekapazität (kWh)")
         _range(merged, "co2_g_per_kwh", 0, 2000, "CO₂-Faktor")
+        for k, lo, hi, label in (("lat", -90, 90, "Breitengrad"), ("lon", -180, 180, "Längengrad")):
+            if merged.get(k) is not None and (not _is_number(merged[k]) or not lo <= merged[k] <= hi):
+                raise Invalid(f"Standort: {label} {lo} bis {hi}")
+        if (merged.get("lat") is None) != (merged.get("lon") is None):
+            raise Invalid("Standort: Breiten- und Längengrad gehören zusammen")
         if merged["commissioned"]:
             try:
                 ok = isinstance(merged["commissioned"], str) and len(merged["commissioned"]) == 10 and date.fromisoformat(merged["commissioned"])

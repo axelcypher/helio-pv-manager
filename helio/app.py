@@ -11,7 +11,7 @@ import os
 import secrets
 import time
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -34,6 +34,8 @@ from .notify import CHANNELS, RULE_LABELS
 from .settings import Settings, defaults as settings_defaults
 from .validation import Invalid, check_charging, check_setting
 from .stats import parse_day, today
+from .analysis import GeocodeBusy, geocode
+from .timeutil import day_bounds
 
 log = logging.getLogger(__name__)
 STATIC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "static"))
@@ -311,6 +313,76 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         """PV inputs (MPPT) of all inverters with live values, today's energy and an
         orientation guess, plus the roof areas they are grouped into."""
         return roof_overview(engine, settings)
+
+    # --- analysis -----------------------------------------------------------------------
+    def _span(period: str, key: str | None) -> tuple[str, str, str]:
+        """(first day, day after the last, grouping) of a period; 400 on a bad key."""
+        try:
+            if period == "month":
+                key = key or today(engine.zone)[:7]
+                y, m = map(int, key.split("-"))
+                if not 1971 <= y <= 2199:
+                    raise ValueError
+                date(y, m, 1)
+                return f"{y:04d}-{m:02d}-01", f"{y + (m == 12):04d}-{(m % 12) + 1:02d}-01", "day"
+            if period == "year":
+                y = int(key or today(engine.zone)[:4])
+                if not 1971 <= y <= 2199:
+                    raise ValueError
+                return f"{y}-01-01", f"{y + 1}-01-01", "month"
+            if period == "total":
+                return "0000-01-01", "9999-12-31", "year"
+        except ValueError:
+            pass
+        raise HTTPException(400, "Zeitraum: month, year oder total mit passendem Schlüssel")
+
+    @app.get("/api/analysis/compare")
+    def analysis_compare():
+        return engine.analysis.compare()
+
+    @app.get("/api/analysis/battery")
+    def analysis_battery(period: str = "month", key: str | None = None):
+        first, last, group = _span(period, key)
+        # "total" in months: one bar per year says little while there are few years
+        return engine.analysis.battery(first, last, "month" if period == "total" else group)
+
+    @app.get("/api/analysis/consumption")
+    def analysis_consumption(period: str = "month", key: str | None = None):
+        first, last, _ = _span(period, key)
+        return engine.analysis.consumption(first, last)
+
+    @app.get("/api/forecast")
+    def forecast():
+        return engine.analysis.forecast()
+
+    @app.get("/api/analysis/channels")
+    def analysis_channels():
+        return {"channels": engine.analysis.channels(), "devices": {d["id"]: d.get("name") or d["id"] for d in settings.get("devices") or []}}
+
+    @app.get("/api/analysis/series")
+    def analysis_series(device: str = Query(..., max_length=64), channels: str = Query(..., max_length=400), start: str | None = None, days: int = Query(1, ge=1, le=31)):
+        names = [c for c in channels.split(",") if c][:6]
+        try:
+            first = parse_day(start, engine.zone)
+            a = day_bounds(first, engine.zone)[0]
+            b = day_bounds((date.fromisoformat(first) + timedelta(days=days)).isoformat(), engine.zone)[0]
+        except (ValueError, OverflowError):
+            raise HTTPException(400, "Ungültiges Datum")
+        return {"device": device, "start": a, "end": b, "series": engine.analysis.channel_series(device, names, a, b)}
+
+    @app.get("/api/geocode")
+    async def geocode_place(request: Request, q: str = Query(..., min_length=2, max_length=80)):
+        # it calls an outside service: only from Helio's own pages, not from any site a
+        # browser on the LAN happens to open
+        if request.headers.get("x-helio") != "1":
+            raise HTTPException(403, "Nur aus Helio")
+        try:
+            return {"results": await geocode(q)}
+        except GeocodeBusy:
+            raise HTTPException(429, "Zu viele Suchen gleichzeitig")
+        except Exception as exc:  # noqa: BLE001 - the service may be unreachable
+            log.warning("Ortssuche nicht erreichbar: %s", exc)
+            raise HTTPException(502, "Ortssuche nicht erreichbar")
 
     @app.get("/api/export.csv")
     def export_csv(period: str = "month", key: str | None = None):

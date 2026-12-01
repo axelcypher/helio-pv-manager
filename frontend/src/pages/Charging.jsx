@@ -13,6 +13,10 @@ const MODE_INFO = {
 export function Charging({ live }) {
   const [data, error, reload, setData] = useApi('/api/charging', [], 10000)
   const [sessions] = useApi('/api/ev/sessions?limit=30', [], 60000)
+  const [fc] = useApi('/api/forecast', [], 900000)
+  // what the sun should still deliver today: the forecast hours from now on
+  const now = Date.now() / 1000
+  const restToday = fc?.available ? fc.hourly.filter(([ts]) => ts + 3600 > now && new Date(ts * 1000).toDateString() === new Date().toDateString()).reduce((s, [ts, w]) => s + w * Math.min(1, (ts + 3600 - now) / 3600), 0) : null
   const [msg, setMsg] = useState(null)
   const [draft, setDraft] = useState(null)
   useEffect(() => { if (data && !draft) setDraft(data.settings) }, [data])
@@ -64,6 +68,7 @@ export function Charging({ live }) {
       </Card>
 
       <Card title="Lademodus" class="span-2" subtitle={locked ? `Voreingestellt: ${MODE_INFO[s.mode]?.title || s.mode}. Wirkt erst, wenn die Wallbox eingerichtet ist.` : undefined}>
+        {fc?.available && <p class="muted small">{restToday >= 50 ? <>Sonne laut Prognose heute noch etwa {kwh(restToday)}, morgen {kwh(fc.tomorrow_wh)}</> : <>Heute kommt laut Prognose keine Sonne mehr, morgen etwa {kwh(fc.tomorrow_wh)}</>} (Open-Meteo).</p>}
         <fieldset class="plain" disabled={locked}>
         <div class="modes">
           {Object.entries(MODE_INFO).map(([key, m]) => (

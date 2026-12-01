@@ -75,6 +75,8 @@ class Config:
     public_url: str = field(default_factory=lambda: os.environ.get("HELIO_PUBLIC_URL", ""))
     price_api_url: str = field(default_factory=lambda: os.environ.get("HELIO_PRICE_API", "https://api.energy-charts.info/v2/price"))
     fetch_prices: bool = field(default_factory=lambda: _bool("HELIO_FETCH_PRICES", True))
+    # forecast (Open-Meteo) and expected yield (PVGIS); both free and without an account
+    fetch_weather: bool = field(default_factory=lambda: _bool("HELIO_FETCH_WEATHER", True))
     # the charging controller and every Modbus write; off = read-only monitoring
     control_enabled: bool = field(default_factory=lambda: _bool("HELIO_CONTROL", True))
 

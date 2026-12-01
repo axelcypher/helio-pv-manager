@@ -1,5 +1,5 @@
 import { baseOption, axisStyle, unitName, COLORS } from './Chart'
-import { num } from '../format'
+import { num, kwh } from '../format'
 
 const kw = (v) => (v == null ? null : Math.round(v) / 1000)
 
@@ -71,14 +71,16 @@ function splitEstimated(series, ranges) {
 }
 
 /** Tooltip lines: one per series name, empty values left out. */
+export const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+
 function tooltipLines(items, fmt) {
   const seen = new Set()
   return items.filter((i) => i.value[1] != null && !seen.has(i.seriesName) && seen.add(i.seriesName))
-    .map((i) => `${i.marker} ${i.seriesName}: ${fmt(i)}`).join('<br/>')
+    .map((i) => `${i.marker} ${escapeHtml(i.seriesName)}: ${fmt(i)}`).join('<br/>')
 }
 
 /** Day chart in the style of the Sunny Portal: PV area, consumption line, battery and grid, SoC. */
-export function dayOption(day, { compact = false, simple = false } = {}) {
+export function dayOption(day, { compact = false, simple = false, forecast = null } = {}) {
   const o = baseOption()
   const t = o._theme
   const pts = day?.points || []
@@ -102,6 +104,13 @@ export function dayOption(day, { compact = false, simple = false } = {}) {
   const names = series.map((s) => s.name)
   const drawn = splitEstimated(series, estimated)
   if (estimated.length) drawn[0].markArea = estimatedArea(estimated, t, compact)
+  // the expected generation for the day (hourly means, drawn at the middle of each hour)
+  const start0 = day?.key ? new Date(day.key + 'T00:00:00').getTime() : null
+  const fc = start0 && forecast ? forecast.filter(([ts]) => ts * 1000 >= start0 && ts * 1000 < nextMidnight(day.key)) : []
+  if (fc.length) {
+    drawn.push({ name: 'Prognose', type: 'line', smooth: 0.3, showSymbol: false, lineStyle: { width: 1.5, type: 'dashed' }, color: shade(COLORS.pv, 2, 3), data: fc.map(([ts, w]) => [ts * 1000 + 1800000, kw(w)]) })
+    names.push('Prognose')
+  }
   const gaps = (day?.gaps || []).filter(([a, b]) => b - a >= 900)
   if (gaps.length) drawn[drawn.length - 1] = { ...drawn[drawn.length - 1], markArea: { silent: true, itemStyle: { color: t.grid, opacity: 1 }, label: { show: true, position: 'insideTop', color: t.text, fontSize: 11, formatter: 'keine Daten' }, data: gaps.map(([a, b]) => [{ xAxis: a * 1000 }, { xAxis: b * 1000 }]) } }
   const start = day?.key ? new Date(day.key + 'T00:00:00').getTime() : undefined
@@ -146,26 +155,65 @@ export function periodOption(data) {
   ]
   return {
     ...o,
-    tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 1)} kWh` },
+    tooltip: { ...o.tooltip, valueFormatter: (v) => kwh(v * 1000) },
     xAxis: { type: 'category', data: labels, ...axisStyle(t), splitLine: { show: false } },
     yAxis: { type: 'value', name: unitName('kWh'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t, 'kWh') },
     series: series.map((s) => (s.type === 'bar' ? { ...s, barMaxWidth: 26, itemStyle: { borderRadius: s.stack === 'pv' && s.name === 'Einspeisung' || s.name === 'Netzbezug' ? [4, 4, 0, 0] : 0 } } : s)),
   }
 }
 
-export function inverterDayOption(day, names, { perInput = false } = {}) {
+/** Stretches of a day with generation in the totals but no rows per PV input (recording
+ *  gaps filled from the counters, Sunny Portal imports), as [start, end] in epoch seconds. */
+export function missingInputRanges(day, field = 'inputs') {
+  const have = new Set()
+  for (const rows of Object.values(day?.[field] || {})) for (const r of rows) have.add(r[0])
+  const out = []
+  for (const p of day?.points || []) {
+    if ((p.pv_w || 0) < 20 || have.has(p.ts)) continue
+    const last = out[out.length - 1]
+    if (last && p.ts <= last[1]) last[1] = p.ts + 300
+    else out.push([p.ts, p.ts + 300])
+  }
+  return out.filter(([a, b]) => b - a >= 600)
+}
+
+/** Shade j of n of a hex colour: the first is the colour itself, the others alternate
+ *  lighter and darker, so the roof areas of one building read as one family. */
+export function shade(hex, j, n) {
+  if (j === 0 || n < 2) return hex
+  const step = Math.ceil(j / 2) * (0.5 / Math.ceil((n - 1) / 2))
+  const mix = j % 2 ? 255 : 0
+  const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
+  return '#' + c.map((v) => Math.round(v + (mix - v) * step).toString(16).padStart(2, '0')).join('')
+}
+
+// without a legend (the figures above the chart name the series) the plot starts higher
+/** Series in the order of the colour map (configured order), others by id: the stack keeps
+ *  its order however the server lists them. */
+function ordered(obj, colors) {
+  const order = Object.keys(colors || {})
+  const rank = (id) => { const i = order.indexOf(id); return i < 0 ? 1e9 : i }
+  return Object.entries(obj).sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+}
+
+const gridTop = (n, legend = true) => (!legend ? (window.innerWidth < 520 ? 12 : 28) : window.innerWidth < 520 ? (n > 3 ? 92 : 64) : 56)
+
+export function inverterDayOption(day, names, { perInput = false, colors = {}, legend = true, missingLabel = 'keine Werte je Dachfläche' } = {}) {
   const o = baseOption()
   const t = o._theme
   const inv = day?.inverters || {}
-  const series = Object.entries(inv).map(([id, rows], i) => ({
+  const series = ordered(inv, colors).map(([id, rows], i) => ({
     name: names[id] || id, type: 'line', stack: 'inv', smooth: 0.3, showSymbol: false, areaStyle: { opacity: 0.5 }, lineStyle: { width: 1 },
     // a break where no row exists (outage; per input there are no estimates), so the line
     // does not bridge it
-    color: COLORS.inv[i % COLORS.inv.length], data: gapped(rows.map((r) => ({ ts: r[0], v: r[1] })), (p) => kw(p.v)),
+    color: colors[id] || COLORS.inv[i % COLORS.inv.length], data: gapped(rows.map((r) => ({ ts: r[0], v: r[1] })), (p) => kw(p.v)),
   }))
   const estimated = estimatedRanges(day?.points)
-  // per PV input nothing is estimated: the band says so instead of "geschätzt"
-  if (estimated.length && series.length) series[0].markArea = estimatedArea(estimated, t, false, perInput ? 'keine Werte je Eingang' : 'geschätzt')
+  // per PV input nothing is estimated, and imports carry no values per input: the band
+  // marks every such stretch instead of "geschätzt"
+  // per inverter, imported stretches can lack values too: those are marked as well
+  const missing = perInput ? missingInputRanges(day) : [...estimated, ...missingInputRanges(day, 'inverters').filter(([a]) => !inRanges(estimated, a * 1000))]
+  if (missing.length && series.length) series[0].markArea = estimatedArea(mergeRanges(missing), t, false, perInput ? missingLabel : 'geschätzt oder ohne Werte je Wechselrichter')
   // estimated stretches fainter and dotted, so they do not read as measured; both parts
   // stay in the same stack (the other part is null there)
   const drawn = estimated.length ? series.flatMap((sr) => [
@@ -182,29 +230,55 @@ export function inverterDayOption(day, names, { perInput = false } = {}) {
         if (!items.length) return ''
         const ms = items[0].value[0]
         const head = new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
-        const note = inRanges(estimated, ms) ? ' – geschätzt' : ''
+        const note = inRanges(estimated, ms) ? (perInput ? ' – keine Werte je Dachfläche' : ' – geschätzt') : ''
         return `<b>${head} Uhr</b>${note}<br/>` + tooltipLines(items, (i) => `${num(i.value[1], 2)} kW`)
       } : undefined,
     },
     xAxis: { type: 'time', min: start, max: start ? nextMidnight(day.key) : undefined, ...axisStyle(t), splitLine: { show: false },
       axisLabel: { ...axisStyle(t).axisLabel, formatter: (v) => new Date(v).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) } },
+    grid: { ...o.grid, top: gridTop(series.length, legend) },
+    legend: { ...o.legend, show: legend },
     yAxis: { type: 'value', name: unitName('kW'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t, 'kW') },
     series: drawn,
   }
 }
 
-export function inverterPeriodOption(data, names) {
+/** Overlapping or touching stretches as one, so a band shows no seam where they meet. */
+function mergeRanges(ranges) {
+  const out = []
+  for (const r of [...ranges].sort((a, b) => a[0] - b[0])) {
+    const last = out[out.length - 1]
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1])
+    else out.push([...r])
+  }
+  return out
+}
+
+/** coverage: bucket key -> share of the generation the parts cover, only for buckets that
+ *  are clearly incomplete; their bars are the fainter the more is missing, and the tooltip
+ *  says how much was recorded. */
+export function inverterPeriodOption(data, names, { colors = {}, legend = true, coverage = new Map() } = {}) {
   const o = baseOption()
   const t = o._theme
   const keys = (data?.buckets || []).map((b) => b.key)
   const labels = (data?.buckets || []).map((b) => b.label)
-  const series = Object.entries(data?.inverters || {}).map(([id, map], i) => ({
-    name: names[id] || id, type: 'bar', stack: 'inv', barMaxWidth: 26, color: COLORS.inv[i % COLORS.inv.length],
-    data: keys.map((k) => Math.round((map[k] || 0) / 100) / 10),
+  const series = ordered(data?.inverters || {}, colors).map(([id, map], i) => ({
+    name: names[id] || id, type: 'bar', stack: 'inv', barMaxWidth: 26, color: colors[id] || COLORS.inv[i % COLORS.inv.length],
+    data: keys.map((k) => ({ value: Math.round((map[k] || 0) / 100) / 10, itemStyle: coverage.has(k) ? { opacity: 0.2 + 0.5 * coverage.get(k) } : undefined })),
   }))
   return {
     ...o,
-    tooltip: { ...o.tooltip, valueFormatter: (v) => `${num(v, 1)} kWh` },
+    tooltip: {
+      ...o.tooltip,
+      valueFormatter: (v) => kwh(v * 1000),
+      formatter: coverage.size ? (items) => {
+        if (!items.length) return ''
+        const key = keys[items[0].dataIndex]
+        return `<b>${escapeHtml(items[0].axisValueLabel)}</b>${coverage.has(key) ? ` – nur ${num(coverage.get(key) * 100)} % erfasst` : ''}<br/>` + items.map((i) => `${i.marker} ${escapeHtml(i.seriesName)}: ${kwh(i.value * 1000)}`).join('<br/>')
+      } : undefined,
+    },
+    grid: { ...o.grid, top: gridTop(series.length, legend) },
+    legend: { ...o.legend, show: legend },
     xAxis: { type: 'category', data: labels, ...axisStyle(t), splitLine: { show: false } },
     yAxis: { type: 'value', name: unitName('kWh'), nameTextStyle: { color: t.text, align: 'right' }, ...axisStyle(t, 'kWh') },
     series,

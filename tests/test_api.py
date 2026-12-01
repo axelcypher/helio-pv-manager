@@ -269,3 +269,18 @@ def test_callback_group_sub_and_next(tmp_path, monkeypatch):
         assert r.status_code in (302, 307) and r.headers["location"] == "/verlauf"
         assert c.get("/api/live", headers=pub).status_code == 200
         assert c.get("/api/me", headers=pub).json()["user"]["name"] == "T"
+
+
+def test_analysis_series_rejects_far_dates_and_geocode_needs_helio_header(tmp_path):
+    from helio.config import Config
+    cfg = Config(data_dir=str(tmp_path), fetch_prices=False, fetch_weather=False)
+    with TestClient(create_app(cfg, start_engine=False)) as c:
+        assert c.get("/api/analysis/series?device=a&channels=x&start=9999-12-31&days=31", headers={"X-Helio": "1"}).status_code == 400
+        assert c.get("/api/geocode?q=Musterstadt").status_code == 403
+
+
+def test_analysis_rejects_odd_month_keys(tmp_path):
+    with make(tmp_path) as c:
+        for key in ("0999-01", "1-01", "2026-13"):
+            assert c.get(f"/api/analysis/consumption?period=month&key={key}").status_code == 400
+        assert c.get("/api/analysis/consumption?period=month&key=2026-06").status_code == 200

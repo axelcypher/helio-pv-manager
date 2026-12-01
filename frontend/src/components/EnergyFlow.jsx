@@ -107,7 +107,7 @@ export function EnergyFlow({ live }) {
   }
   const subText = (key) => {
     if (key === 'bat') return values.bat
-    if (key === 'grid') return imp > exp ? 'Bezug' : exp > 15 ? 'Einspeisung' : 'kein Austausch'
+    if (key === 'grid') return imp > exp && imp > 15 ? 'Bezug' : exp > 15 ? 'Einspeisung' : 'kein Austausch'
     if (key === 'ev') return ev > 15 ? 'lädt' : values.ev
     if (key === 'home') return live?.load_estimated ? 'geschätzt' : 'ohne Auto'
     return pv > 15 ? 'erzeugt' : 'keine Sonne'
