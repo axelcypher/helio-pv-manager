@@ -23,6 +23,8 @@ from functools import lru_cache
 from contextlib import contextmanager
 from typing import Any, Iterator
 
+from .secret_files import secret
+
 SCHEMA_VERSION = 1
 
 ENERGY_FIELDS = (
@@ -543,15 +545,17 @@ class PgDatabase:
 def database_url() -> str | None:
     """HELIO_DATABASE_URL (or a file named by HELIO_DATABASE_URL_FILE); without it but with
     PGHOST set, libpq takes everything from the PG* variables (the CloudNativePG app secret
-    has host, port, dbname, user and password)."""
-    url = os.environ.get("HELIO_DATABASE_URL", "").strip()
-    path = os.environ.get("HELIO_DATABASE_URL_FILE", "").strip()
-    if not url and path:
-        with open(path, encoding="utf-8") as fh:
-            url = fh.read().strip()
+    has host, port, dbname, user and password). PGPASSWORD may also come as a file
+    (PGPASSWORD_FILE, see secret_files.py); libpq itself does not read that one."""
+    url = secret("HELIO_DATABASE_URL").strip()
     if url:
         return url
     if os.environ.get("PGHOST"):
+        password = secret("PGPASSWORD")
+        if password and not os.environ.get("PGPASSWORD", "").strip():
+            from psycopg.conninfo import make_conninfo
+
+            return make_conninfo("", password=password)
         return ""
     return None
 

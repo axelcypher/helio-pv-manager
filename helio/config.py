@@ -2,13 +2,17 @@
 
 Everything a person may want to change at run time (device addresses, tariffs, charging
 mode, notifications) lives in the settings table instead (see settings.py); the environment
-only holds what the container needs before the database is open, plus secrets.
+only holds what the container needs before the database is open, plus secrets. Each secret
+(SECRET_KEY, OIDC_CLIENT_SECRET, SMTP_PASSWORD) may also come as a file via <NAME>_FILE, see
+secret_files.py.
 """
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+
+from .secret_files import secret
 
 # The app was called Sonnenwerk until 28.11.2026: old SONNENWERK_* variables keep working.
 for _key, _value in list(os.environ.items()):
@@ -42,12 +46,12 @@ class Config:
     # seed this many days of simulated history into an empty database (simulation only)
     sim_seed_days: int = field(default_factory=lambda: _int("HELIO_SIM_SEED_DAYS", 0))
     poll_interval: float = field(default_factory=lambda: min(30.0, max(1.0, float(os.environ.get("HELIO_POLL_INTERVAL", "5") or 5))))
-    secret_key: str = field(default_factory=lambda: os.environ.get("SECRET_KEY", ""))
+    secret_key: str = field(default_factory=lambda: secret("SECRET_KEY"))
     trust_proxy_headers: bool = field(default_factory=lambda: _bool("TRUST_PROXY_HEADERS", False))
     # auth: "none" (local, default) or "oidc" (authentik)
     auth_mode: str = field(default_factory=lambda: (os.environ.get("AUTH_MODE", "none") or "none").lower())
     oidc_client_id: str = field(default_factory=lambda: os.environ.get("OIDC_CLIENT_ID", ""))
-    oidc_client_secret: str = field(default_factory=lambda: os.environ.get("OIDC_CLIENT_SECRET", ""))
+    oidc_client_secret: str = field(default_factory=lambda: secret("OIDC_CLIENT_SECRET"))
     oidc_discovery_url: str = field(default_factory=lambda: os.environ.get("OIDC_DISCOVERY_URL", ""))
     oidc_provider_name: str = field(default_factory=lambda: os.environ.get("OIDC_PROVIDER_NAME", "authentik"))
     # hosts that stay open without login (LAN names); every other host needs a session
@@ -65,7 +69,7 @@ class Config:
     smtp_host: str = field(default_factory=lambda: os.environ.get("SMTP_HOST", ""))
     smtp_port: int = field(default_factory=lambda: _int("SMTP_PORT", 25))
     smtp_username: str = field(default_factory=lambda: os.environ.get("SMTP_USERNAME", ""))
-    smtp_password: str = field(default_factory=lambda: os.environ.get("SMTP_PASSWORD", ""))
+    smtp_password: str = field(default_factory=lambda: secret("SMTP_PASSWORD"))
     smtp_starttls: bool = field(default_factory=lambda: _bool("SMTP_STARTTLS", False))
     smtp_from: str = field(default_factory=lambda: os.environ.get("SMTP_FROM", "helio@localhost"))
     public_url: str = field(default_factory=lambda: os.environ.get("HELIO_PUBLIC_URL", ""))

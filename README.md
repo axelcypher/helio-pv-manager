@@ -128,6 +128,7 @@ Aufschlag und MwSt.; ein fester Preis und die Einspeisevergütung lassen sich ei
 | `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_DISCOVERY_URL` | authentik-Provider; Redirect-URI `https://<host>/auth/callback` | leer |
 | `OIDC_ALLOWED_GROUP` | nur diese Gruppe darf sich anmelden | leer |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_STARTTLS` | SMTP-Relay | `helio@localhost` |
+| `<NAME>_FILE` | `SECRET_KEY`, `OIDC_CLIENT_SECRET`, `SMTP_PASSWORD`, `HELIO_DATABASE_URL` und `PGPASSWORD` aus einer Datei, z. B. `SECRET_KEY_FILE=/run/secrets/secret_key`. Ein gesetztes `<NAME>` gewinnt, eine leere Datei gilt als nicht gesetzt, eine unlesbare Datei bricht den Start ab. Das Image läuft als UID 1000: für Dateien mit Gruppe 2000 braucht der Dienst `group_add: ["2000"]` | leer |
 
 Benachrichtigungen: E-Mail, Discord-Webhook, Telegram-Bot (weitere Kanäle: eine Klasse in
 `helio/notify.py`). Regeln und Empfänger in der Oberfläche.
