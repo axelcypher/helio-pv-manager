@@ -118,6 +118,10 @@ def defaults(config: Config) -> dict[str, Any]:
             # the charger both results belong to (host:port/unit/transport/map); on another
             # charger, the simulator included, they do not count
             "fallback_device": "",
+            # the owner's deliberate override of the safety mode: pausing and "Aus" without a
+            # passed fallback test. A crash during a pause then leaves the car paused until
+            # Helio runs again (a normal stop still writes the fallback current).
+            "safety_override": False,
         },
         "notifications": {
             "email": {"enabled": False, "to": []},

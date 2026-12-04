@@ -440,6 +440,8 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             "state": view["state"],
             "tests": view["tests"],
             "control_enabled": view["enabled"],
+            # pausing and "Aus": after a passed test or with the owner's safety override
+            "pause_allowed": view["pause_allowed"],
             "session": _session_public(engine.session),
         }
 
@@ -455,8 +457,10 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
             raise HTTPException(400, str(exc))
         if float(merged["comm_timeout_s"]) < 3 * config.poll_interval:
             raise HTTPException(400, f"Timeout mindestens {3 * config.poll_interval:g} s (dreifaches Abfrageintervall)")
-        if body.get("mode") == "off" and not engine.control_view(merged)["verified"]:
-            raise HTTPException(409, "„Aus“ geht erst, wenn der Rückfalltest bestanden ist (sonst bliebe das Auto ohne App pausiert)")
+        if merged["mode"] == "off" and ("mode" in body or "safety_override" in body) and not engine.control_view(merged)["pause_allowed"]:
+            raise HTTPException(409, "„Aus“ geht erst, wenn der Rückfalltest bestanden ist oder der Sicherheitsmodus bewusst aufgehoben wurde (sonst bliebe das Auto ohne App pausiert). Erst einen anderen Lademodus wählen.")
+        if bool(merged.get("safety_override")) != bool(current.get("safety_override")):
+            log.warning("Sicherheitsmodus der Ladesteuerung %s", "bewusst aufgehoben" if merged["safety_override"] else "wieder aktiv")
         # the leader writes the new target (and timeout) on its next round (engine._settings_changed)
         settings.set("charging", merged)
         return charging()
@@ -469,7 +473,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         if req.kind == "current" and (req.amps is None or not 0 <= req.amps <= max_a):
             raise HTTPException(400, f"Strom 0 bis {max_a:g} A angeben (höchstens der eingestellte Maximalstrom)")
         conf = settings.get("charging")
-        if req.kind == "current" and req.amps < float(conf["min_a"]) and not engine.control_view(conf)["verified"]:
+        if req.kind == "current" and req.amps < float(conf["min_a"]) and not engine.control_view(conf)["pause_allowed"]:
             raise HTTPException(409, "Unter dem Mindeststrom (Pause) erst nach bestandenem Rückfalltest")
         try:
             # the test runs on the leader, wherever the request landed

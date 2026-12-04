@@ -17,6 +17,9 @@ Failsafe design ("die Säule läuft ohne die App weiter wie bisher"):
   then the app never pauses ("Nur PV" charges with the minimum current, "Aus" cannot be
   chosen) and sets the longest timeout (65535 s), so a crash leaves the last current (at
   least the minimum) in place. If the timeout itself pauses the car, the longest timeout stays.
+- `safety_override` (set by the owner in the UI) allows pausing and "Aus" without a passed
+  test. Knowingly accepted: a crash during a pause leaves the car paused until Helio runs
+  again. The test results themselves are not touched.
 - Every write needs HELIO_CONTROL and the device's own `allow_writes`.
 - The battery hold (SMA external setpoint) is stored in the database; a hold left behind by
   a crash is released on the next start, and a failed release is retried every poll.
@@ -80,6 +83,12 @@ def fallback_verified(conf: dict[str, Any], identity: str | None = None) -> bool
     """Pausing is allowed only after the fallback test passed on this very charger (not on
     the simulator or another address)."""
     return bool(conf.get("fallback_verified")) and _same_device(conf, identity)
+
+
+def pause_allowed(conf: dict[str, Any], identity: str | None = None) -> bool:
+    """May the app pause the car (and offer "Aus")? After a passed fallback test, or when the
+    owner deliberately overrode the safety mode."""
+    return fallback_verified(conf, identity) or bool(conf.get("safety_override"))
 
 
 @dataclass
@@ -235,6 +244,9 @@ class ChargeController:
     def verified(self, conf: dict[str, Any]) -> bool:
         return fallback_verified(conf, self.wallbox_identity())
 
+    def pause_allowed(self, conf: dict[str, Any]) -> bool:
+        return pause_allowed(conf, self.wallbox_identity())
+
     def timeout_safe(self, conf: dict[str, Any]) -> bool | None:
         if not _same_device(conf, self.wallbox_identity()):
             return None
@@ -328,12 +340,12 @@ class ChargeController:
             st.surplus_since = st.deficit_since = None
         else:
             target, phase, reason = target_current(snap, conf, st, now)
-            if target < float(conf["min_a"]) and not self.verified(conf):
+            if target < float(conf["min_a"]) and not self.pause_allowed(conf):
                 # without a proven fallback a pause could outlive a crash of the app
                 target, phase = float(conf["min_a"]), "charging"
                 st.pause_blocked = True
         await self._check_readback(wb_values)
-        if st.pause_blocked or (phase == "charging" and st.deficit_since is not None and not self.verified(conf)):
+        if st.pause_blocked or (phase == "charging" and st.deficit_since is not None and not self.pause_allowed(conf)):
             reason = "Sicherheitsmodus: zu wenig Sonne, lädt trotzdem langsam weiter (pausiert erst nach bestandenem Rückfalltest)"
             st.pause_blocked = True
         if target != st.written_a or now - st.last_write >= conf["heartbeat_s"]:

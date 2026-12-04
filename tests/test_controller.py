@@ -318,6 +318,26 @@ def test_restore_writes_back_the_original_timeout():
     asyncio.run(main())
 
 
+def test_safety_override_allows_pausing_without_a_passed_test():
+    """The owner's deliberate override: pause (and "Aus") although the test did not pass;
+    the longest timeout stays, the test result is not touched."""
+    async def main():
+        conf = {**CONF, "fallback_verified": False, "timeout_safe": None, "safety_override": True}
+        ctl = ChargeController(lambda: conf)
+        ctl.wallbox = FakeWallbox()
+        await ctl.tick(snap(0, 500, wallbox={"plugged": True, "current_limit_a": 6}), now=1)
+        assert ctl.wallbox.writes[-1] == 0 and not ctl.state.pause_blocked
+        assert ctl.wallbox.timeout == 65535 and not ctl.verified(conf)
+        conf["mode"] = "off"
+        await ctl.tick(snap(20000, 500, wallbox={"plugged": True, "current_limit_a": 0}), now=2)
+        assert ctl.wallbox.writes[-1] == 0 and ctl.state.reason == "Laden ausgeschaltet"
+        conf["safety_override"] = False
+        await ctl.tick(snap(20000, 500, wallbox={"plugged": True, "current_limit_a": 0}), now=3)
+        assert ctl.wallbox.writes[-1] == 6 and ctl.state.pause_blocked  # back in safety mode
+
+    asyncio.run(main())
+
+
 class FallbackWallbox(FakeWallbox):
     def __init__(self):
         super().__init__()

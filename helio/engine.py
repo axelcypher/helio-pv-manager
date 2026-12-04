@@ -14,7 +14,7 @@ from typing import Any
 
 from .config import Config
 from . import cluster
-from .controller import de, device_identity, fallback_verified, MODES, ChargeController, ControlState
+from .controller import de, device_identity, fallback_verified, pause_allowed, MODES, ChargeController, ControlState
 from .db import ENERGY_FIELDS, Database
 from .devices import DRIVERS, AbbTerraAC, Driver, SmaEnergyMeter, SmaHybrid, SmaInverter, SmaStorage, make_driver
 import httpx
@@ -717,7 +717,7 @@ class Engine:
             identity = ctl.wallbox_identity()
             return {
                 "state": ctl.state.as_dict(), "tests": ctl.state.history, "enabled": ctl.enabled,
-                "identity": identity, "verified": ctl.verified(conf), "timeout_safe": ctl.timeout_safe(conf),
+                "identity": identity, "verified": ctl.verified(conf), "pause_allowed": ctl.pause_allowed(conf), "timeout_safe": ctl.timeout_safe(conf),
                 "storage_control_supported": ctl.storage is None or not ctl.storage_is_hybrid(),
             }
         c = (self.mirrored.get("control") or {})
@@ -726,7 +726,7 @@ class Engine:
         return {
             "state": c.get("state") or ControlState().as_dict(), "tests": c.get("tests") or [],
             "enabled": c.get("enabled", self.config.control_enabled), "identity": identity,
-            "verified": fallback_verified(conf, identity), "timeout_safe": conf.get("timeout_safe") if same else None,
+            "verified": fallback_verified(conf, identity), "pause_allowed": pause_allowed(conf, identity), "timeout_safe": conf.get("timeout_safe") if same else None,
             "storage_control_supported": not c.get("storage_present") or not c.get("storage_hybrid"),
         }
 

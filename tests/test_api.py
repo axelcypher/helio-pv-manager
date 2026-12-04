@@ -83,6 +83,20 @@ def test_settings_types_are_checked(tmp_path):
         assert c.get("/api/history/year?year=0").status_code == 422
 
 
+def test_safety_override_unlocks_off(tmp_path):
+    with make(tmp_path) as c:
+        assert c.put("/api/charging", json={"mode": "off"}).status_code == 409
+        r = c.put("/api/charging", json={"safety_override": True}).json()
+        assert r["pause_allowed"] and not r["settings"]["fallback_verified"]
+        assert c.put("/api/charging", json={"mode": "off"}).json()["settings"]["mode"] == "off"
+        # switching the override off while "Aus" is on would leave a mode nobody may choose
+        assert c.put("/api/charging", json={"safety_override": False}).status_code == 409
+        c.put("/api/charging", json={"mode": "pv"})
+        r = c.put("/api/charging", json={"safety_override": False}).json()
+        assert not r["pause_allowed"] and not r["settings"]["safety_override"]
+        assert c.put("/api/charging", json={"safety_override": "ja"}).status_code == 400
+
+
 def test_write_test_refused_without_wallbox_and_not_stuck(tmp_path):
     with make(tmp_path) as c:
         r = c.post("/api/charging/test", json={"kind": "current", "amps": 8, "duration": 10})

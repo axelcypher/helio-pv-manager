@@ -44,6 +44,12 @@ export function Charging({ live }) {
   const perAmp = s.voltage * s.phases
   // nothing to steer: no wallbox set up, or control switched off for this installation
   const locked = !wb || !data?.control_enabled
+  // pausing and "Aus": after a passed fallback test, or with the owner's deliberate override
+  const pauseOk = data?.pause_allowed ?? (s.fallback_verified || s.safety_override)
+  const toggleOverride = (v) => {
+    if (v && !window.confirm('Sicherheitsmodus aufheben?\n\nHelio darf das Auto dann pausieren, und „Aus“ ist wählbar. Stürzt Helio während einer Pause ab, bleibt das Auto pausiert, bis Helio wieder läuft.')) return
+    save({ safety_override: v })
+  }
   const lockText = !wb ? 'Die Wallbox ist noch nicht eingerichtet.' : 'Die Ladesteuerung ist abgeschaltet.'
   return (
     <div class="grid charging">
@@ -62,8 +68,14 @@ export function Charging({ live }) {
         {ctl?.fallback_detected && <Notice kind="warn">Die Wallbox lädt gerade nach ihrer eigenen Einstellung (Rückfallbetrieb) und folgt der App nicht. Das ist sicher: das Auto lädt wie ohne Helio.</Notice>}
         {ctl?.storage_hold && !ctl?.storage_error && <Notice>Die Batterie ist gerade gesperrt, damit sie nicht ins Auto entlädt.</Notice>}
         {ctl?.storage_error && <Notice kind="warn">{ctl.storage_error}. Die App versucht es weiter.</Notice>}
-        {data?.control_enabled && !s.fallback_verified && (
+        {data?.control_enabled && !s.fallback_verified && !s.safety_override && (
           <Notice kind="warn">Sicherheitsmodus: Solange nicht geprüft ist, dass die Wallbox ohne Helio von selbst weiterlädt, pausiert die App das Auto nie, sondern lädt mindestens langsam. „Aus“ ist bis dahin gesperrt. Prüfen unter „Für Fachleute → Tests an der Wallbox → Rückfallverhalten testen“.</Notice>
+        )}
+        {data?.control_enabled && !s.fallback_verified && s.safety_override && (
+          <Notice kind="warn">Sicherheitsmodus bewusst aufgehoben: Helio pausiert das Auto und „Aus“ ist wählbar. Stürzt Helio während einer Pause ab, bleibt das Auto pausiert, bis Helio wieder läuft. Beim normalen Beenden stellt Helio den Rückfallstrom ein.</Notice>
+        )}
+        {data?.control_enabled && !s.fallback_verified && (
+          <Toggle checked={!!s.safety_override} onChange={toggleOverride} label="Sicherheitsmodus aufheben (Pause und „Aus“ ohne bestandenen Rückfalltest)" />
         )}
       </Card>
 
@@ -72,8 +84,8 @@ export function Charging({ live }) {
         <fieldset class="plain" disabled={locked}>
         <div class="modes">
           {Object.entries(MODE_INFO).map(([key, m]) => (
-            <button type="button" class={`mode ${s.mode === key ? (locked ? 'preset' : 'active') : ''} mode-${key}`} disabled={key === 'off' && !s.fallback_verified && s.mode !== 'off'}
-              title={key === 'off' && !s.fallback_verified ? 'Erst nach bestandenem Rückfalltest' : undefined} aria-pressed={s.mode === key} onClick={() => save({ mode: key })}>
+            <button type="button" class={`mode ${s.mode === key ? (locked ? 'preset' : 'active') : ''} mode-${key}`} disabled={key === 'off' && !pauseOk && s.mode !== 'off'}
+              title={key === 'off' && !pauseOk ? 'Erst nach bestandenem Rückfalltest oder mit aufgehobenem Sicherheitsmodus' : undefined} aria-pressed={s.mode === key} onClick={() => save({ mode: key })}>
               <span class="mode-title">{m.title}</span>
               <span class="mode-text">{m.text}</span>
             </button>
@@ -135,7 +147,7 @@ export function Charging({ live }) {
       </Card>
 
       <Card title="Ausfallsicherheit" class="span-2">
-        <p class="lead-note">Fällt Helio aus, lädt das Auto weiter wie bisher. {s.fallback_verified && s.timeout_safe ? 'An dieser Wallbox geprüft.' : 'Noch nicht an der Wallbox geprüft. Bis dahin hält Helio das Auto nie an.'}</p>
+        <p class="lead-note">Fällt Helio aus, lädt das Auto weiter wie bisher. {s.fallback_verified && s.timeout_safe ? 'An dieser Wallbox geprüft.' : s.safety_override ? 'Noch nicht an der Wallbox geprüft, und der Sicherheitsmodus ist bewusst aufgehoben: Helio pausiert trotzdem, ein Absturz während einer Pause lässt das Auto stehen.' : 'Noch nicht an der Wallbox geprüft. Bis dahin hält Helio das Auto nie an.'}</p>
         <details class="expert">
           <summary>Für Fachleute</summary>
         <ul class="checks small">
