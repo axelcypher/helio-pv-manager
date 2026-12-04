@@ -13,7 +13,7 @@ nach PV-Überschuss gesteuert und lädt ohne die App weiter wie bisher.
 | SMA Sunny Boy 3.0 | 192.0.2.10:502, Unit 3, FC 4 | 30775 AC-Leistung, 30529 Gesamtertrag, 30535 Tagesertrag, DC A/B, Zustand 30201, **30865/30867 Netzbezug/-einspeisung** und 30581/30583 Zähler (vom Sunny Home Manager 2.0) |
 | SMA Sunny Boy 4.0 | 192.0.2.11:502, Unit 3, FC 4 | wie oben (zweite Quelle für die Netzwerte) |
 | SMA Sunny Tripower 8.0 SE (Hybrid) + Batterie | 192.0.2.12:502, Unit 3, FC 4 | PV = 30773 + 30961 (DC A/B), 30775 AC-Leistung inkl. Batterie, 30845 SoC, 31393/31395 Lade-/Entladeleistung, 30955 Batteriestatus, Netzwerte wie oben; 31397/31401 fehlen (Batterie-Energie wird integriert) |
-| ABB Terra AC 11 | Adresse unbekannt (192.0.2.90:8080 ist die Batterie, nicht die Wallbox; die App fragt diese Adresse nie ab) | 4006h–401Eh lesen, 4100h Stromgrenze, 4105h Sitzung, 4106h Timeout (ABB *Terra AC Modbus Communication* v1.7); am Gateway bisher Exception 02, daher deaktiviert und „nicht verifiziert“ |
+| ABB Terra AC 11 | Adresse unbekannt (192.0.2.90:8080 ist die Batterie, nicht die Wallbox; die App fragt diese Adresse nie ab) | 4006h–401Eh lesen, 4100h Stromgrenze, 4105h Sitzung, 4106h/4020h Timeout (ABB *Terra AC Modbus Communication* v1.7); ab Firmware 1.8 (Dokument v1.9+) zusätzlich 4004h Firmware und 4109h/4024h Rückfallgrenze; am Gateway bisher Exception 02, daher deaktiviert und „nicht verifiziert“ |
 
 Der Sunny Home Manager 2.0 spricht selbst kein Modbus; seine Messwerte kommen über die
 Wechselrichter. Hausverbrauch = AC aller Wechselrichter (beim Hybrid inkl. Batterie) + Bezug − Einspeisung.
@@ -31,12 +31,19 @@ Leistungsvorgabe des Storage (40151/40149), wenn sie nicht ins Auto entladen sol
 - Die App stoppt nie eine Ladesitzung (4105h), sie pausiert nur mit einer Stromgrenze < 6 A.
 - Ohne angestecktes Auto und bei jedem Beenden setzt sie den Rückfallstrom (Standard 16 A = wie bisher).
 - Sie setzt den Kommunikations-Timeout (4106h) und schreibt die Vorgabe regelmäßig neu.
-- Was die Terra AC nach dem Timeout tut, beschreibt ABB nicht. Der **Rückfalltest** unter *Laden →
-  Ausfallsicherheit* prüft es am echten Gerät in zwei Schritten: Schweigen während das Auto
-  langsam lädt (lädt es weiter? → `timeout_safe`) und Schweigen aus einer Pause (lädt es von
-  selbst wieder? → `fallback_verified`). Bis `timeout_safe` gilt, schreibt die App den längsten
-  Timeout (65535 s); bis beides bestanden ist, pausiert sie nie. Ein Wechsel der
-  Wallbox-Verbindung setzt beides zurück. Danach wird der vorherige Zustand wiederhergestellt.
+- Ab Wallbox-Firmware 1.8 hat die Terra AC eine eigene **Rückfallgrenze** (4109h, Rücklesen 4024h):
+  den Strom, den sie nach dem Timeout nutzt. Die App hält sie auf dem Rückfallstrom, damit die
+  Wallbox nach einem Ausfall der App auch aus einer Pause wieder lädt. Ältere Firmware hat sie nicht.
+- Der **Rückfalltest** unter *Laden → Ausfallsicherheit* prüft das Verhalten am echten Gerät in
+  zwei Schritten: Schweigen während das Auto langsam lädt (lädt es weiter? → `timeout_safe`) und
+  Schweigen aus einer Pause (lädt es von selbst wieder? → `fallback_verified`). Vorher liest er
+  Timeout (4020h) und Rückfallgrenze zurück: Übernimmt die Wallbox sie nicht, ist der Test
+  ungültig und setzt frühere Ergebnisse zurück, denn eine Funkstille unter dem echten Timeout
+  beweist nichts. Bewertet wird die Stromgrenze und, wenn das Auto vorher lud, ob es danach
+  wirklich wieder lädt. Bis `timeout_safe` gilt, schreibt die App den längsten Timeout
+  (65535 s); bis beides bestanden ist, pausiert sie nie. Ein Wechsel der Wallbox-Verbindung
+  setzt beides zurück. Danach wird der vorherige Zustand wiederhergestellt (die Rückfallgrenze
+  bleibt auf dem Rückfallstrom).
 - Testergebnisse gelten nur für die getestete Wallbox (Adresse, Port, Unit, Transport,
   Registerkarte); ein Test am Simulator erlaubt an der echten Wallbox nichts. Beim Beenden schreibt
   die App den ursprünglichen Timeout der Wallbox zurück.

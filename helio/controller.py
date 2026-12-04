@@ -7,13 +7,16 @@ Failsafe design ("die Säule läuft ohne die App weiter wie bisher"):
   fallback current (default 16 A = what the wallbox did before the app).
 - The communication timeout (4106h) is set (and checked against the 4020h readback), and
   the limit is re-written as a heartbeat, so a charger that loses the app notices.
-- What the Terra AC does after the timeout is not specified by ABB. The fallback test in the
-  UI checks both paths on the real charger: from a current (does the timeout itself pause
-  the car? -> `timeout_safe`) and from a pause (does it charge again by itself? ->
-  `fallback_verified`). Until then the app never pauses ("Nur PV" charges with the minimum
-  current, "Aus" cannot be chosen) and sets the longest timeout (65535 s), so a crash leaves
-  the last current (at least the minimum) in place. If the timeout itself pauses the car,
-  the longest timeout stays.
+- From firmware 1.8 the Terra AC has a fallback limit (4109h, read back at 4024h): the current
+  it uses after the timeout. The app writes the fallback current there, so a charger that
+  loses the app charges with it, from a pause too. Older firmware has no such register.
+- The fallback test in the UI checks both paths on the real charger: from a current (does
+  the timeout itself pause the car? -> `timeout_safe`) and from a pause (does it charge again
+  by itself? -> `fallback_verified`). It first reads back the timeout (and the fallback
+  limit); if the charger did not take them, the test is invalid and changes nothing. Until
+  then the app never pauses ("Nur PV" charges with the minimum current, "Aus" cannot be
+  chosen) and sets the longest timeout (65535 s), so a crash leaves the last current (at
+  least the minimum) in place. If the timeout itself pauses the car, the longest timeout stays.
 - Every write needs HELIO_CONTROL and the device's own `allow_writes`.
 - The battery hold (SMA external setpoint) is stored in the database; a hold left behind by
   a crash is released on the next start, and a failed release is retried every poll.
@@ -194,6 +197,7 @@ class ChargeController:
         self._test_task: asyncio.Task | None = None
         self.silence_wallbox_until = 0.0  # fallback test: no traffic to the wallbox
         self.timeout_mismatch = 0
+        self.fallback_mismatch = 0
         self.hold_written_at = 0.0
         self.hold_ineffective = False
         self.hold_discharge_ticks = 0
@@ -314,6 +318,10 @@ class ChargeController:
             st.timeout_set = True
             if self.timeout_mismatch == 3:
                 log.warning("Wallbox meldet dauerhaft Timeout %s statt %s s; kein weiteres Schreiben", readback, timeout)
+        try:
+            await self._ensure_fallback_limit(wb_values, conf)
+        except Exception as exc:  # noqa: BLE001 - never at the cost of the current itself
+            log.warning("Rückfallgrenze der Wallbox nicht geschrieben: %s", exc)
         st.pause_blocked = False
         if not wb_values.get("plugged"):
             target, phase, reason = float(conf["fallback_a"]), "idle", "Kein Fahrzeug, Rückfallstrom gesetzt"
@@ -332,6 +340,22 @@ class ChargeController:
             await self.wallbox.set_current_limit(target)
             st.written_a, st.last_write = target, now
         st.target_a, st.phase, st.reason = target, phase, reason
+
+    async def _ensure_fallback_limit(self, wb: dict[str, Any], conf: dict[str, Any]) -> None:
+        """Firmware 1.8+: the charger's own fallback limit is the fallback current, so it charges
+        on with it after a timeout. Written when it differs, at most three times in a row."""
+        readback = wb.get("fallback_limit_a")
+        if readback is None or not hasattr(self.wallbox, "set_fallback_limit"):
+            return
+        wanted = int(float(conf["fallback_a"]))
+        if int(readback) == wanted:
+            self.fallback_mismatch = 0
+            return
+        self.fallback_mismatch += 1
+        if self.fallback_mismatch <= 3:
+            await self.wallbox.set_fallback_limit(wanted)
+        elif self.fallback_mismatch == 4:
+            log.warning("Wallbox meldet dauerhaft Rückfallgrenze %s statt %s A; kein weiteres Schreiben", readback, wanted)
 
     async def _check_readback(self, wb: dict[str, Any]) -> None:
         """Detects a charger that ignores the app (e.g. fell back after a timeout)."""
@@ -496,30 +520,7 @@ class ChargeController:
                     note(f"Grenze {de(v['current_limit_a'])} A, Leistung {v['power_w']} W, Zustand {v['state']}")
                 test["result"] = "ok"
             elif kind == "fallback":
-                conf = self.get_conf()
-                timeout = max(10, min(int(conf["comm_timeout_s"]), 60))
-                probe = max(6.0, min(8.0, float(conf["max_a"])))
-                await wb.set_comm_timeout(timeout)
-                # path 1: the app disappears while the car charges. Does the timeout pause it?
-                after_current = await self._silent_probe(wb, probe, timeout, note)
-                timeout_safe = after_current >= 6.0
-                if timeout_safe:
-                    # path 2: the app disappears while the car is paused. Does it charge again?
-                    after_pause = await self._silent_probe(wb, 0.0, timeout, note)
-                else:
-                    # failed already: no second pause with a short timeout
-                    after_pause = 0.0
-                    note("Zweiter Schritt entfällt: schon der Timeout aus dem Laden pausiert")
-                passed = timeout_safe and after_pause >= 6.0
-                test["passed"] = passed
-                test["timeout_safe"] = timeout_safe
-                lines = [
-                    f"Aus dem Laden: nach dem Timeout {de(after_current)} A ({'lädt weiter' if timeout_safe else 'pausiert, deshalb setzt die App den längsten Timeout'})",
-                    f"Aus der Pause: nach dem Timeout {de(after_pause)} A ({'lädt wieder' if passed else 'bleibt pausiert, deshalb pausiert die App nie'})",
-                ]
-                test["result"] = ("Bestanden. " if passed and timeout_safe else "Nicht bestanden. ") + " · ".join(lines)
-                if self.on_fallback_result:
-                    self.on_fallback_result({"fallback_verified": passed and timeout_safe, "timeout_safe": timeout_safe, "fallback_device": self.wallbox_identity() or ""})
+                await self._fallback_test(wb, before, test, note)
             else:
                 raise ValueError(kind)
         except Exception as exc:
@@ -550,26 +551,103 @@ class ChargeController:
             self.state.mismatch_count = 0
             self.state.fallback_detected = False
 
-    async def _silent_probe(self, wb: AbbTerraAC, amps: float, timeout: int, note) -> float:
+    def _report_fallback(self, fallback_verified: bool, timeout_safe: bool | None) -> None:
+        if self.on_fallback_result:
+            self.on_fallback_result({"fallback_verified": fallback_verified, "timeout_safe": timeout_safe, "fallback_device": self.wallbox_identity() or ""})
+
+    async def _fallback_test(self, wb: AbbTerraAC, before: dict[str, Any], test: dict[str, Any], note) -> None:
+        """Silent twice past the communication timeout, once from charging and once from a
+        pause. Only valid when the charger demonstrably took the short timeout (and, from
+        firmware 1.8, the fallback limit); otherwise the stored results are reset, because a
+        silence shorter than the charger's real timeout proves nothing."""
+        conf = self.get_conf()
+        timeout = max(10, min(int(conf["comm_timeout_s"]), 60))
+        probe = max(6.0, min(8.0, float(conf["max_a"])))
+        fallback_a = int(float(conf["fallback_a"]))
+        has_fallback = before.get("fallback_limit_a") is not None
+        note(f"Firmware {before.get('firmware') or 'unbekannt'}, Rückfallgrenze "
+             + (f"{before['fallback_limit_a']} A" if has_fallback else "von dieser Firmware nicht unterstützt"))
+        try:
+            await wb.set_comm_timeout(timeout)
+            if has_fallback:
+                await wb.set_fallback_limit(fallback_a)
+            await self._verify_setup(wb, timeout, fallback_a if has_fallback else None, note)
+        except Exception:
+            # an earlier result may come from a silence that never reached the timeout
+            self._report_fallback(False, None)
+            raise
+        # path 1: the app disappears while the car charges. Does the timeout pause it?
+        during1, after1 = await self._silent_probe(wb, probe, timeout, note)
+        limit1 = float(after1["current_limit_a"])
+        stopped = bool(during1.get("charging")) and not after1.get("charging")
+        timeout_safe = limit1 >= 6.0 and not stopped
+        line1 = f"Aus dem Laden: nach dem Timeout {de(limit1)} A, {after1['state_text']} " + (
+            "(lädt weiter)" if timeout_safe else "(pausiert, deshalb setzt die App den längsten Timeout)")
+        if not timeout_safe:
+            note("Zweiter Schritt entfällt: schon der Timeout aus dem Laden pausiert")
+            passed, line2 = False, "Aus der Pause: nicht geprüft"
+        else:
+            # path 2: the app disappears while the car is paused. Does it charge again?
+            _, after2 = await self._silent_probe(wb, 0.0, timeout, note)
+            limit2 = float(after2["current_limit_a"])
+            passed = limit2 >= 6.0
+            if passed and during1.get("charging"):
+                # the car wanted energy: the limit alone is not enough, it has to charge again
+                for _ in range(6):
+                    if after2.get("charging"):
+                        break
+                    await asyncio.sleep(5)
+                    after2 = await wb.poll()
+                note(f"Danach: {after2['state_text']}, Leistung {after2['power_w']} W")
+                if not after2.get("charging"):
+                    passed = False
+            line2 = f"Aus der Pause: nach dem Timeout {de(limit2)} A, {after2['state_text']} " + (
+                "(lädt wieder)" if passed else "(bleibt pausiert, deshalb pausiert die App nie)")
+        test["passed"] = passed
+        test["timeout_safe"] = timeout_safe
+        hint = "" if passed or has_fallback else " · Diese Firmware kennt keine Rückfallgrenze; ab Firmware 1.8 lädt die Wallbox nach dem Timeout mit dem Rückfallstrom."
+        test["result"] = ("Bestanden. " if passed else "Nicht bestanden. ") + " · ".join([line1, line2]) + hint
+        self._report_fallback(passed, timeout_safe)
+
+    async def _verify_setup(self, wb: AbbTerraAC, timeout: int, fallback_a: int | None, note) -> None:
+        """The charger reports the timeout (4020h) and fallback limit (4024h) just written."""
+        v: dict[str, Any] = {}
+        for _ in range(3):
+            await asyncio.sleep(2)
+            v = await wb.poll()
+            ok_timeout = v.get("comm_timeout_s") is not None and int(v["comm_timeout_s"]) == timeout
+            ok_fallback = fallback_a is None or (v.get("fallback_limit_a") is not None and int(v["fallback_limit_a"]) == fallback_a)
+            if ok_timeout and ok_fallback:
+                note(f"Timeout {timeout} s übernommen" + (f", Rückfallgrenze {fallback_a} A übernommen (bleibt so: das ist der Rückfallstrom)" if fallback_a is not None else ""))
+                return
+        if v.get("comm_timeout_s") is None:
+            raise RuntimeError("Test ungültig: die Wallbox meldet ihren Timeout nicht (4020h), ob sie die Funkstille bemerkt, ist nicht prüfbar")
+        if int(v["comm_timeout_s"]) != timeout:
+            raise RuntimeError(f"Test ungültig: die Wallbox übernimmt den Timeout nicht (meldet {v['comm_timeout_s']} s statt {timeout} s), die Funkstille hätte nichts bewirkt")
+        raise RuntimeError(f"Test ungültig: die Wallbox übernimmt die Rückfallgrenze nicht (meldet {v.get('fallback_limit_a')} A statt {fallback_a} A)")
+
+    async def _silent_probe(self, wb: AbbTerraAC, amps: float, timeout: int, note) -> tuple[dict[str, Any], dict[str, Any]]:
         """Write `amps`, check that the charger took it, stay silent past the timeout and
-        return the limit the charger uses then."""
+        return the charger's values before and after the silence."""
         await wb.set_current_limit(amps)
         expected = amps if amps >= 6 else 0.0
+        during: dict[str, Any] = {}
         took = None
         for _ in range(3):
             # the charger reports a new limit after a moment
             await asyncio.sleep(2)
-            took = (await wb.poll())["current_limit_a"]
+            during = await wb.poll()
+            took = during["current_limit_a"]
             if abs(took - expected) <= 1.0:
                 break
         if took is None or abs(took - expected) > 1.0:
             raise RuntimeError(f"Wallbox übernimmt {amps:.0f} A nicht (meldet {de(took)} A), Test ungültig")
         silence = timeout + 15
-        note(f"{amps:.0f} A gesetzt und übernommen, {silence} s Funkstille")
+        note(f"{amps:.0f} A gesetzt und übernommen ({during['state_text']}), {silence} s Funkstille")
         self.silence_wallbox_until = time.time() + silence
         wb.close()
         await asyncio.sleep(silence)
         self.silence_wallbox_until = time.time() + 2
-        v = await wb.poll()
-        note(f"Danach: Grenze {de(v['current_limit_a'])} A, Zustand {v['state']} ({v['state_text']})")
-        return float(v["current_limit_a"])
+        after = await wb.poll()
+        note(f"Danach: Grenze {de(after['current_limit_a'])} A, Zustand {after['state']} ({after['state_text']}), Leistung {after['power_w']} W")
+        return during, after

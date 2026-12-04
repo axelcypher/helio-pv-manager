@@ -141,10 +141,11 @@ export function Charging({ live }) {
         <ul class="checks small">
           <li class={s.timeout_safe === true ? 'ok' : s.timeout_safe === false ? 'bad' : ''}>Lädt nach einem Verbindungsabbruch weiter: {s.timeout_safe === true ? 'ja' : s.timeout_safe === false ? 'nein, deshalb wartet die Wallbox so lange wie möglich (rund 18 Stunden) auf die App' : 'noch nicht geprüft; bis dahin wartet die Wallbox rund 18 Stunden auf die App, bevor sie ihr eigenes Verhalten nutzt'}</li>
           <li class={s.fallback_verified ? 'ok' : ''}>Lädt aus einer Pause von selbst wieder: {s.fallback_verified ? 'ja' : 'noch nicht bestätigt'}</li>
+          <FallbackLimit wb={wb} fallbackA={s.fallback_a} />
         </ul>
-          <p class="muted small">Die App stoppt nie eine Ladesitzung, sie pausiert nur mit einer Stromgrenze unter 6 A (und das erst nach bestandenem Rückfalltest). Ohne Auto und bei jedem Beenden schreibt sie den Rückfallstrom. Sie setzt den Kommunikations-Timeout der Wallbox und schreibt die Vorgabe regelmäßig neu.</p>
+          <p class="muted small">Die App stoppt nie eine Ladesitzung, sie pausiert nur mit einer Stromgrenze unter 6 A (und das erst nach bestandenem Rückfalltest). Ohne Auto und bei jedem Beenden schreibt sie den Rückfallstrom, ab Wallbox-Firmware 1.8 außerdem als Rückfallgrenze in die Wallbox. Sie setzt den Kommunikations-Timeout der Wallbox und schreibt die Vorgabe regelmäßig neu.</p>
           <div class="form-grid">
-            <Field label="Rückfallstrom (A)" hint="Was die Wallbox ohne App nutzt, 6 bis 32"><DecimalInput min={6} max={32} value={s.fallback_a} onCommit={saveNum('fallback_a')} /></Field>
+            <Field label="Rückfallstrom (A)" hint="Was die Wallbox ohne App nutzt (ab Firmware 1.8 auch ihre Rückfallgrenze), 6 bis 32"><DecimalInput min={6} max={32} value={s.fallback_a} onCommit={saveNum('fallback_a')} /></Field>
             <Field label="Kommunikations-Timeout (s)" hint="10 bis 65535"><DecimalInput min={10} max={65535} value={s.comm_timeout_s} onCommit={saveNum('comm_timeout_s')} /></Field>
             <Field label="Vorgabe erneuern alle (s)" hint="höchstens der halbe Timeout"><DecimalInput min={5} max={600} value={s.heartbeat_s} onCommit={saveNum('heartbeat_s')} /></Field>
           </div>
@@ -154,6 +155,20 @@ export function Charging({ live }) {
 
       <Sessions sessions={sessions} />
     </div>
+  )
+}
+
+/** The charger's own fallback limit (firmware 1.8+): the current it uses after the timeout. */
+function FallbackLimit({ wb, fallbackA }) {
+  if (!wb) return null
+  const fw = wb.firmware ? `Firmware ${wb.firmware}` : 'Firmware unbekannt'
+  if (wb.fallback_supported === false) {
+    return <li class="bad">Eigene Rückfallgrenze der Wallbox: von dieser Firmware nicht unterstützt ({fw}). Ab Firmware 1.8 lädt die Wallbox nach einem Verbindungsabbruch mit dem Rückfallstrom weiter.</li>
+  }
+  if (wb.fallback_limit_a == null) return <li>Eigene Rückfallgrenze der Wallbox: noch nicht gelesen ({fw})</li>
+  const ok = Math.trunc(fallbackA) === wb.fallback_limit_a
+  return (
+    <li class={ok ? 'ok' : ''}>Eigene Rückfallgrenze der Wallbox: {num(wb.fallback_limit_a)} A{ok ? ' (= Rückfallstrom), gilt nach einem Verbindungsabbruch' : `, Helio stellt sie auf ${num(Math.trunc(fallbackA))} A`} ({fw})</li>
   )
 }
 

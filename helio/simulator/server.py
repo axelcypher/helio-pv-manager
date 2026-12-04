@@ -114,7 +114,7 @@ class Simulator:
         self.storage = RegisterBank(on_write=self._storage_write)
         self.wallbox = RegisterBank(on_write=self._wallbox_write, on_access=self._wallbox_access)
         self.storage.writable = {40149, 40150, 40151, 40152}
-        self.wallbox.writable = {0x4100, 0x4101, 0x4103, 0x4105, 0x4106}
+        self.wallbox.writable = {0x4100, 0x4101, 0x4103, 0x4105, 0x4106, 0x4109}
         self.storage.put(40151, u32(803))
         self.storage.put(40149, s32(0))
         self.wallbox.put(0x4100, u32(wb.limit_a * 1000))
@@ -140,7 +140,14 @@ class Simulator:
         elif addr == 0x4106:
             if not 10 <= values[0] <= 65535:
                 raise ValueError(values[0])
-            wb.comm_timeout_s = values[0]
+            if wb.applies_timeout_write:
+                wb.comm_timeout_s = values[0]
+        elif addr == 0x4109:
+            if not wb.has_fallback_register:
+                raise KeyError(addr)
+            if not 0 <= values[0] <= 32:
+                raise ValueError(values[0])
+            wb.fallback_a = float(values[0])
 
     # --- model -> registers -------------------------------------------------------------
     def update(self, ts: float, dt: float) -> None:
@@ -223,6 +230,10 @@ class Simulator:
         w.put(0x401C, u32(wb.power_w))
         w.put(0x401E, u32(wb.session_wh))
         w.put(0x4020, [wb.comm_timeout_s])
+        if wb.has_fallback_register:
+            w.put(0x4024, [int(wb.fallback_a)])
+        else:
+            w.regs.pop(0x4024, None)
 
 
 def crc16(data: bytes) -> bytes:

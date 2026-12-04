@@ -318,6 +318,52 @@ def test_restore_writes_back_the_original_timeout():
     asyncio.run(main())
 
 
+class FallbackWallbox(FakeWallbox):
+    def __init__(self):
+        super().__init__()
+        self.fallback_writes = []
+
+    async def set_fallback_limit(self, a):
+        self.fallback_writes.append(a)
+
+
+def test_fallback_limit_follows_the_fallback_current():
+    """Firmware 1.8+: the charger's own fallback limit is kept at the fallback current, at
+    most three tries in a row for a charger that does not take it; old firmware: nothing."""
+    async def main():
+        conf = dict(CONF)
+        ctl = ChargeController(lambda: conf)
+        ctl.wallbox = FallbackWallbox()
+        wb = {"plugged": False, "current_limit_a": 16, "comm_timeout_s": 120, "fallback_limit_a": 0}
+        await ctl.tick(snap(0, 500, wallbox=wb), now=1)
+        assert ctl.wallbox.fallback_writes == [16]
+        for t in range(2, 8):
+            await ctl.tick(snap(0, 500, wallbox=wb), now=t)
+        assert ctl.wallbox.fallback_writes == [16, 16, 16]
+        await ctl.tick(snap(0, 500, wallbox={**wb, "fallback_limit_a": 16}), now=9)
+        assert len(ctl.wallbox.fallback_writes) == 3 and ctl.fallback_mismatch == 0
+        ctl.wallbox.fallback_writes.clear()
+        await ctl.tick(snap(0, 500, wallbox={**wb, "fallback_limit_a": None}), now=10)
+        assert ctl.wallbox.fallback_writes == []
+
+    asyncio.run(main())
+
+
+def test_fallback_limit_error_does_not_stop_the_control():
+    async def main():
+        ctl = ChargeController(lambda: dict(CONF))
+        ctl.wallbox = FallbackWallbox()
+
+        async def broken(a):
+            raise OSError("refused")
+
+        ctl.wallbox.set_fallback_limit = broken
+        await ctl.tick(snap(0, 500, wallbox={"plugged": False, "current_limit_a": 16, "fallback_limit_a": 0}), now=1)
+        assert ctl.wallbox.writes == [16] and ctl.state.phase == "idle"
+
+    asyncio.run(main())
+
+
 def test_no_battery_hold_on_a_hybrid():
     """The external setpoint of a Sunny Tripower SE limits its whole AC output (PV too)."""
     async def main():

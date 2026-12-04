@@ -148,15 +148,18 @@ class Engine:
         elif key == "charging":
             # new charging settings: write the target again, the timeout too if it changed
             self.controller.state.written_a = None
+            # the fallback current may have changed: write the charger's fallback limit again
+            self.controller.fallback_mismatch = 0
             timeout = self.settings.get("charging").get("comm_timeout_s")
             if timeout != self._charging_timeout:
                 self.controller.state.timeout_set = False
             self._charging_timeout = timeout
 
     def _fallback_result(self, result: dict[str, Any]) -> None:
-        """Result of the fallback test: fallback_verified and timeout_safe (bool), valid for the
-        charger in fallback_device only."""
-        values: dict[str, Any] = {k: bool(result.get(k)) for k in ("fallback_verified", "timeout_safe")}
+        """Result of the fallback test: fallback_verified (bool) and timeout_safe (bool, None =
+        invalid test, not known), valid for the charger in fallback_device only."""
+        safe = result.get("timeout_safe")
+        values: dict[str, Any] = {"fallback_verified": bool(result.get("fallback_verified")), "timeout_safe": None if safe is None else bool(safe)}
         values["fallback_device"] = str(result.get("fallback_device") or "")
         try:
             asyncio.get_running_loop()

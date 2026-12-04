@@ -30,6 +30,9 @@ ABB Terra AC (Modbus communication v1.7, FC 3/6/16, big-endian):
   4020h U16 Kommunikations-Timeout s (Rücklesen)
   4100h U32 Stromgrenze setzen 0.001 A (< 6 A = Pause)   4105h U16 Sitzung 0 Start / 1 Stop
   4106h U16 Kommunikations-Timeout s (10..65535, Standard 60)
+  ab Firmware 1.8 (ABB-Dokument v1.9+): 4004h U32 Firmware (Bytes Major, Minor, Patch),
+  4024h U16 Rückfallgrenze A (Rücklesen), 4109h U16 Rückfallgrenze setzen A: der Strom, den
+  die Wallbox nach dem Kommunikations-Timeout nutzt. Ältere Firmware antwortet mit Exception 02.
 """
 
 from __future__ import annotations
@@ -68,6 +71,9 @@ ABB_LOCK = {
 ABB_REG_CURRENT_LIMIT = 0x4100
 ABB_REG_SESSION = 0x4105
 ABB_REG_TIMEOUT = 0x4106
+ABB_REG_FALLBACK = 0x4109
+ABB_REG_FALLBACK_READ = 0x4024
+ABB_REG_FIRMWARE = 0x4004
 
 
 @dataclass
@@ -267,6 +273,36 @@ class AbbTerraAC(Driver):
     def __init__(self, conf: dict[str, Any]):
         super().__init__(conf)
         self.register_map = conf.get("register_map") or "abb_v1.7"
+        # read once; None = not answered (older firmware or the gateway refuses 4004h)
+        self.firmware: str | None = None
+        self._firmware_read = False
+        # the fallback limit (4024h/4109h) exists from firmware 1.8; False after Exception 02
+        self.fallback_supported: bool | None = None
+
+    async def _firmware(self) -> str | None:
+        if not self._firmware_read:
+            try:
+                w = await self.conn.read(ABB_REG_FIRMWARE, 2)
+                self.firmware = f"{w[0] >> 8}.{w[0] & 0xFF}.{w[1] >> 8}"
+                self._firmware_read = True
+            except ModbusExceptionResponse:
+                self._firmware_read = True
+            except Exception:  # noqa: BLE001 - try again on the next poll
+                pass
+        return self.firmware
+
+    async def _fallback_limit(self) -> int | None:
+        if self.fallback_supported is False:
+            return None
+        try:
+            value = (await self.conn.read(ABB_REG_FALLBACK_READ, 1))[0]
+        except ModbusExceptionResponse:
+            self.fallback_supported = False
+            return None
+        except Exception:  # noqa: BLE001 - unknown this time, not unsupported
+            return None
+        self.fallback_supported = True
+        return value
 
     async def poll(self) -> dict[str, Any]:
         if self.register_map not in self.MAPS:
@@ -303,10 +339,18 @@ class AbbTerraAC(Driver):
             "power_w": u32(0x401C),
             "session_wh": u32(0x401E),
             "comm_timeout_s": timeout,
+            # None: this firmware has no fallback limit (or it was not readable this time)
+            "fallback_limit_a": await self._fallback_limit(),
+            "fallback_supported": self.fallback_supported,
+            "firmware": await self._firmware(),
         }
 
     async def set_current_limit(self, amps: float) -> None:
         await self.conn.write(ABB_REG_CURRENT_LIMIT, encode_u32(round(max(0.0, amps) * 1000)))
+
+    async def set_fallback_limit(self, amps: float) -> None:
+        """The current the charger uses after the communication timeout (whole amps)."""
+        await self.conn.write(ABB_REG_FALLBACK, [max(0, min(32, int(amps)))])
 
     async def set_session(self, start: bool) -> None:
         await self.conn.write(ABB_REG_SESSION, [0 if start else 1])

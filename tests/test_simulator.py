@@ -72,19 +72,27 @@ def test_wallbox_timeout_keep_profile():
     assert wb.effective_limit(1100) == 0
 
 
-def test_fallback_test_against_simulator_all_profiles():
-    """The fallback test goes silent twice, once from charging and once from a pause, and
-    reads back: verified only when the timeout neither pauses the car nor keeps a pause."""
+def _run_fallback_test(profile, fallback_a=16, **wallbox):
+    """The fallback test against the simulated charger, with the silence time-travelled.
+    Returns the reported results, the test record and the simulated charger."""
     from helio.controller import ChargeController
     from helio.simulator.server import ModbusRtuOverTcpSimServer
 
-    async def run(profile):
+    async def run():
         sim = Simulator()
         sim.site.wallbox.timeout_behaviour = profile
+        for key, value in wallbox.items():
+            setattr(sim.site.wallbox, key, value)
+        sim.site.car.schedule = lambda ts: None  # keep the car plugged in and wanting energy
+        sim.site.car.plugged = True
+        sim.site.car.need_wh = 30000
+        import time as _t
+
+        sim.update(_t.time(), 0.0)  # registers of the chosen firmware profile
         server = await asyncio.start_server(ModbusRtuOverTcpSimServer(sim.wallbox).handle, "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         results = []
-        conf = {"comm_timeout_s": 10, "fallback_a": 16, "max_a": 16}
+        conf = {"comm_timeout_s": 10, "fallback_a": fallback_a, "max_a": 16}
         ctl = ChargeController(lambda: conf, on_fallback_result=results.append)
         ctl.wallbox = AbbTerraAC({"id": "wb", "host": "127.0.0.1", "port": port, "transport": "rtu_over_tcp", "allow_writes": True})
         import helio.controller as c
@@ -92,11 +100,11 @@ def test_fallback_test_against_simulator_all_profiles():
         real_sleep = asyncio.sleep
 
         async def fast_sleep(seconds):
-            # time travel: let the simulated charger see the silence
+            # time travel: let the simulated charger see the silence, the car react
             import time as _t
 
             sim.site.wallbox.last_comm -= seconds
-            sim.update(_t.time(), 0.0)
+            sim.update(_t.time(), 1.0)
             await real_sleep(0)
 
         c.asyncio.sleep = fast_sleep
@@ -109,16 +117,92 @@ def test_fallback_test_against_simulator_all_profiles():
             server.close()
         for r in results:
             assert r.pop("fallback_device") == f"127.0.0.1:{port}/1/rtu_over_tcp/abb_v1.7"
-        return results, ctl.state.history[0]
+        return results, ctl.state.history[0], sim.site.wallbox
 
-    res, test = asyncio.run(run("fallback"))
-    assert res == [{"fallback_verified": True, "timeout_safe": True}] and test["passed"]
+    return asyncio.run(run())
+
+
+def test_fallback_test_against_simulator_all_profiles():
+    """The fallback test goes silent twice, once from charging and once from a pause, and
+    reads back: verified only when the timeout neither pauses the car nor keeps a pause."""
+    res, test, _ = _run_fallback_test("fallback")
+    assert res == [{"fallback_verified": True, "timeout_safe": True}] and test["passed"], test["log"]
     # keeps the last limit: a pause would outlive the app, the timeout itself is harmless
-    res, test = asyncio.run(run("keep"))
+    res, test, _ = _run_fallback_test("keep")
     assert res == [{"fallback_verified": False, "timeout_safe": True}] and not test["passed"]
     # pauses on timeout: the app must use the longest timeout and never pause
-    res, test = asyncio.run(run("zero"))
+    res, test, _ = _run_fallback_test("zero")
     assert res == [{"fallback_verified": False, "timeout_safe": False}] and not test["timeout_safe"]
+
+
+def test_fallback_test_writes_the_fallback_limit():
+    """Firmware 1.8+: the test sets the charger's fallback limit to the fallback current and
+    leaves it there; after the timeout the charger charges with it."""
+    res, test, wb = _run_fallback_test("fallback", fallback_a=12)
+    assert wb.fallback_a == 12 and res[0]["fallback_verified"]
+    assert any("Rückfallgrenze 12 A übernommen" in line["text"] for line in test["log"])
+    assert any("Firmware 1.8.0" in line["text"] for line in test["log"])
+
+
+def test_fallback_test_is_invalid_when_the_timeout_is_not_taken():
+    """A charger that keeps its long timeout never notices a 25 s silence: no verdict, and an
+    earlier result is reset instead of kept."""
+    res, test, _ = _run_fallback_test("keep", applies_timeout_write=False)
+    assert res == [{"fallback_verified": False, "timeout_safe": None}]
+    assert test["result"].startswith("Fehler: Test ungültig") and "Timeout nicht" in test["result"]
+    assert "passed" not in test
+
+
+def test_fallback_test_resets_results_when_the_setup_write_fails():
+    """Readable but refused fallback limit (or any failed setup write): no verdict, reset."""
+    import helio.devices as d
+
+    async def refused(self, amps):
+        raise d.ModbusError("Exception 02")
+
+    original = d.AbbTerraAC.set_fallback_limit
+    d.AbbTerraAC.set_fallback_limit = refused
+    try:
+        res, test, _ = _run_fallback_test("fallback")
+    finally:
+        d.AbbTerraAC.set_fallback_limit = original
+    assert res == [{"fallback_verified": False, "timeout_safe": None}]
+    assert test["result"].startswith("Fehler:")
+
+
+def test_fallback_test_on_old_firmware_explains_the_fix():
+    res, test, _ = _run_fallback_test("keep", has_fallback_register=False)
+    assert res == [{"fallback_verified": False, "timeout_safe": True}]
+    assert "von dieser Firmware nicht unterstützt" in test["log"][1]["text"]
+    assert "ab Firmware 1.8" in test["result"]
+
+
+def test_driver_reads_firmware_and_fallback_limit():
+    async def main():
+        sim = Simulator()
+        servers, (_, _, p_wb) = await _serve(sim)
+        try:
+            wb = AbbTerraAC({"id": "wb", "host": "127.0.0.1", "port": p_wb, "unit": 1})
+            v = await wb.poll()
+            assert v["firmware"] == "1.8.0" and v["fallback_limit_a"] == 16 and v["fallback_supported"]
+            await wb.set_fallback_limit(10)
+            import time
+
+            sim.update(time.time(), 0.0)
+            assert (await wb.poll())["fallback_limit_a"] == 10
+            # older firmware: Exception 02, reported as unsupported and not asked again
+            sim.site.wallbox.has_fallback_register = False
+            sim.update(time.time(), 0.0)
+            v = await wb.poll()
+            assert v["fallback_limit_a"] is None and v["fallback_supported"] is False
+            with pytest.raises(Exception):
+                await wb.set_fallback_limit(10)
+            wb.close()
+        finally:
+            for srv in servers:
+                srv.close()
+
+    asyncio.run(main())
 
 
 def test_inverter_relays_grid_values():

@@ -157,6 +157,11 @@ class Wallbox:
     # fallback_a, "keep" keeps the last written limit, "zero" pauses (0 A). ABB documents
     # none of them, so the controller is tested against all three
     timeout_behaviour: str = field(default_factory=lambda: os.environ.get("HELIO_SIM_WALLBOX_TIMEOUT", "fallback"))
+    # firmware 1.8+: fallback limit writable (4109h) and readable (4024h); older firmware
+    # answers both with Exception 02
+    has_fallback_register: bool = True
+    # a charger that accepts the 4106h write but keeps its old timeout (reported in the field)
+    applies_timeout_write: bool = True
 
     def effective_limit(self, now: float) -> float:
         if self.last_comm and now - self.last_comm > self.comm_timeout_s and self.timeout_behaviour != "keep":
