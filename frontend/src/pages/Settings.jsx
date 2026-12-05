@@ -238,6 +238,7 @@ const NEW_DEVICE = {
   sma_storage: { name: 'Batteriespeicher', port: 502, unit: 3, function: 4, transport: 'tcp' },
   sma_energy_meter: { name: 'Home Manager', port: 9522, serial: '', multicast: true },
   abb_terra_ac: { name: 'Wallbox', port: 8080, unit: 1, function: 3, transport: 'rtu_over_tcp', register_map: 'abb_v1.7' },
+  helio_obd: { name: 'Auto', port: 80 },
 }
 
 function Devices({ devices, meta, live, save }) {
@@ -258,7 +259,10 @@ function Devices({ devices, meta, live, save }) {
       <div class="device-edit">
         {rows.map((d, i) => {
           const st = states[d.id]
-          const modbus = d.kind !== 'sma_energy_meter'
+          const speedwire = d.kind === 'sma_energy_meter'
+          // the car adapter (helio-obd) sleeps while the car rests: unreachable is normal there
+          const sleepy = d.kind === 'helio_obd'
+          const modbus = !speedwire && !sleepy
           const writable = ['abb_terra_ac', 'sma_storage', 'sma_hybrid'].includes(d.kind)
           return (
             <div class="device-row">
@@ -269,12 +273,14 @@ function Devices({ devices, meta, live, save }) {
                 <Toggle checked={d.enabled} onChange={(v) => upd(i, { enabled: v })} label={d.enabled ? 'an' : 'aus'} />
               </div>
               {st?.online && <div class="muted small">Erreichbar, zuletzt {ago(st.last_ok)}</div>}
-              {st && !st.online && st.last_error && <div class="muted small">Nicht erreichbar. Letzter Fehler: {st.last_error}</div>}
+              {st && !st.online && sleepy && <div class="muted small">Schläft, solange das Auto ruht (normal). Zuletzt erreichbar: {ago(st.last_ok)}</div>}
+              {st && !st.online && !sleepy && st.last_error && <div class="muted small">Nicht erreichbar. Letzter Fehler: {st.last_error}</div>}
+              {sleepy && <div class="muted small">Nur Anzeige: Helio liest den Akkustand, die Ladesteuerung nutzt ihn nicht.</div>}
               <details class="expert">
               <summary>Verbindung und Rechte (für Fachleute)</summary>
               <div class="form-grid">
-                <Field label={modbus ? 'IP-Adresse / Host' : 'Absender (optional)'}><input value={d.host} placeholder="192.0.2.x" onInput={(e) => upd(i, { host: e.currentTarget.value.trim() })} /></Field>
-                <Field label={modbus ? 'Port' : 'UDP-Port'}><input type="number" value={d.port} onInput={(e) => upd(i, { port: int(e.currentTarget.value) })} /></Field>
+                <Field label={speedwire ? 'Absender (optional)' : 'IP-Adresse / Host'}><input value={d.host} placeholder="192.0.2.x" onInput={(e) => upd(i, { host: e.currentTarget.value.trim() })} /></Field>
+                <Field label={speedwire ? 'UDP-Port' : sleepy ? 'HTTP-Port' : 'Port'}><input type="number" value={d.port} onInput={(e) => upd(i, { port: int(e.currentTarget.value) })} /></Field>
                 {modbus && <Field label="Unit-ID"><input type="number" value={d.unit} onInput={(e) => upd(i, { unit: int(e.currentTarget.value) })} /></Field>}
                 {modbus && (
                   <Field label="Verbindung">
@@ -290,7 +296,7 @@ function Devices({ devices, meta, live, save }) {
                     </select>
                   </Field>
                 )}
-                {!modbus && <Field label="Seriennummer" hint="leer = jede"><input value={d.serial || ''} onInput={(e) => upd(i, { serial: e.currentTarget.value.trim() })} /></Field>}
+                {speedwire && <Field label="Seriennummer" hint="leer = jede"><input value={d.serial || ''} onInput={(e) => upd(i, { serial: e.currentTarget.value.trim() })} /></Field>}
               </div>
               {(d.kind === 'sma_inverter' || d.kind === 'sma_hybrid') && <Toggle checked={!!d.grid_meter} onChange={(v) => upd(i, { grid_meter: v })} label="liefert Netzbezug und Einspeisung (vom Home Manager)" />}
               {writable && (

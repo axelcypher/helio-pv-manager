@@ -16,7 +16,7 @@ from .config import Config
 from . import cluster
 from .controller import de, device_identity, fallback_verified, pause_allowed, MODES, ChargeController, ControlState
 from .db import ENERGY_FIELDS, Database
-from .devices import DRIVERS, AbbTerraAC, Driver, SmaEnergyMeter, SmaHybrid, SmaInverter, SmaStorage, make_driver
+from .devices import DRIVERS, AbbTerraAC, Driver, HelioObd, SmaEnergyMeter, SmaHybrid, SmaInverter, SmaStorage, make_driver
 import httpx
 
 from .analysis import CHANNEL_DAYS, Analysis, NoPlanes, ChannelRecorder, _meta_get, _meta_put, _short_error, fetch_expected, fetch_forecast, has_location, plane_key
@@ -818,8 +818,14 @@ class Engine:
     def _snapshot(self, now: float) -> dict[str, Any]:
         inverters: dict[str, Any] = {}
         counters: dict[str, float | None] = {}
-        storage = wallbox = meter = inverter_grid = None
+        storage = wallbox = meter = inverter_grid = vehicle = None
         for d in self.drivers:
+            if isinstance(d, HelioObd):
+                # display only, never used by the charging control. The adapter sleeps while the
+                # car rests: its last values are kept, with the time of the measurement
+                st = d.state
+                vehicle = {"name": d.name, "online": st.online, "last_ok": st.last_ok, **(st.values or {})}
+                continue
             v = d.state.values if d.state.online else None
             if isinstance(d, (SmaInverter, SmaHybrid)):
                 # a hybrid is a generator (its PV inputs) and the storage at the same time
@@ -896,6 +902,8 @@ class Engine:
             "inverters": inverters,
             "storage": storage,
             "wallbox": wallbox,
+            # car battery from the helio-obd adapter (None without one): soc, soc_time, online, ...
+            "vehicle": vehicle,
             "counters": counters,
             "devices": [d.state.as_dict() for d in self.drivers],
             **(self._price_now if self._price_now and now - self._price_now_at < 60 else self._price(now)),
@@ -992,8 +1000,10 @@ class Engine:
     async def _device_events(self) -> None:
         if not getattr(self, "_start_logged", False) and self.drivers:
             self._start_logged = True
-            online = sum(1 for d in self.drivers if d.state.online)
-            msg = f"Helio gestartet, {online} von {len(self.drivers)} Geräten erreichbar"
+            # adapters that sleep on purpose (helio-obd) are not counted
+            awake = [d for d in self.drivers if not getattr(d, "sleepy", False)]
+            online = sum(1 for d in awake if d.state.online)
+            msg = f"Helio gestartet, {online} von {len(awake)} Geräten erreichbar"
             # with stored counters the gap gets its own event once it is estimated
             gap = None if await asyncio.to_thread(self._gap_tracked) else await asyncio.to_thread(self._recording_gap)
             if gap:
@@ -1012,6 +1022,8 @@ class Engine:
             self.all_down_since = None
             hold_back = False
         for d in self.drivers:
+            if getattr(d, "sleepy", False):
+                continue  # asleep is its normal state: no offline or back-online notices
             st = d.state
             if st.online:
                 self.fail_counts[d.id] = 0

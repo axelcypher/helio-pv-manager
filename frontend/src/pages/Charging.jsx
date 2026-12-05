@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks'
 import { api, useApi } from '../api'
 import { Card, Stat, Toggle, Field, Notice, DecimalInput } from '../components/ui'
-import { power, kwh, num, eur, dateTime, duration } from '../format'
+import { power, kwh, num, eur, dateTime, duration, ago } from '../format'
 
 const MODE_INFO = {
   pv: { title: 'Nur Sonnenstrom', text: 'Lädt nur, wenn die Sonne mehr liefert als das Haus braucht.' },
@@ -22,6 +22,8 @@ export function Charging({ live }) {
   useEffect(() => { if (data && !draft) setDraft(data.settings) }, [data])
   const s = draft || data?.settings
   const wb = live?.wallbox
+  // car battery from the helio-obd adapter: display only; the last value stays while it sleeps
+  const car = live?.vehicle
   const ctl = live?.control || data?.state
 
   useEffect(() => { if (msg) { const t = setTimeout(() => setMsg(null), 6000); return () => clearTimeout(t) } }, [msg])
@@ -58,6 +60,7 @@ export function Charging({ live }) {
           <div class={`state-pill big ${wb?.charging ? 'charging' : wb?.plugged ? 'plugged' : ''}`}>{wb ? wb.state_text : 'Noch nicht eingerichtet'}</div>
           <div class="muted">{ctl?.reason}</div>
         </div>
+        {car && <CarBattery car={car} />}
         {locked && <Notice>{lockText} Helio zeigt nur an, die Wallbox lädt wie bisher von selbst.</Notice>}
         {!locked && <div class="stat-grid wide">
           <Stat big label="Ladeleistung" value={power(wb?.power_w)} sub={wb ? `${wb.current_a.map((a) => num(a, 1)).join(' / ')} A` : ''} />
@@ -166,6 +169,24 @@ export function Charging({ live }) {
       </Card>
 
       <Sessions sessions={sessions} />
+    </div>
+  )
+}
+
+/** State of charge of the car from the helio-obd adapter. The adapter sleeps while the car
+ * rests, so the value can be old: its measurement time is always shown. */
+function CarBattery({ car }) {
+  const when = car.soc_time ? ago(car.soc_time) : 'zu unbekannter Zeit'
+  let text
+  if (car.soc != null) text = `${num(car.soc)} %`
+  else if (car.discovery) text = 'wird noch eingerichtet'
+  else text = 'noch kein Wert'
+  const sub = car.soc != null
+    ? (car.online && car.car_awake ? `gemessen ${when}` : `Stand ${when}, der Adapter schläft, solange das Auto ruht`)
+    : car.last_ok ? `Adapter zuletzt erreichbar ${ago(car.last_ok)}` : 'Adapter noch nie erreicht'
+  return (
+    <div class="car-battery muted">
+      <b>Akku {car.name}:</b> {text}<span class="small"> · {sub}</span>
     </div>
   )
 }

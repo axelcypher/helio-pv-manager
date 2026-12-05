@@ -14,6 +14,7 @@ nach PV-Überschuss gesteuert und lädt ohne die App weiter wie bisher.
 | SMA Sunny Boy 4.0 | 192.0.2.11:502, Unit 3, FC 4 | wie oben (zweite Quelle für die Netzwerte) |
 | SMA Sunny Tripower 8.0 SE (Hybrid) + Batterie | 192.0.2.12:502, Unit 3, FC 4 | PV = 30773 + 30961 (DC A/B), 30775 AC-Leistung inkl. Batterie, 30845 SoC, 31393/31395 Lade-/Entladeleistung, 30955 Batteriestatus, Netzwerte wie oben; 31397/31401 fehlen (Batterie-Energie wird integriert) |
 | ABB Terra AC 11 | Adresse unbekannt (192.0.2.90:8080 ist die Batterie, nicht die Wallbox; die App fragt diese Adresse nie ab) | 4006h–401Eh lesen, 4100h Stromgrenze, 4105h Sitzung, 4106h/4020h Timeout (ABB *Terra AC Modbus Communication* v1.7); ab Firmware 1.8 (Dokument v1.9+) zusätzlich 4004h Firmware und 4109h/4024h Rückfallgrenze; am Gateway bisher Exception 02, daher deaktiviert und „nicht verifiziert“ |
+| Auto-Akkustand: Adapter **helio-obd** (ESP32 am OBD-Port des Auto) | im WLAN in der Anlage, HTTP Port 80 (Adresse unter *Einstellungen → Geräte*) | kein Modbus: `GET /api/state` (JSON), nur lesend; siehe [Auto-Akkustand](#auto-akkustand-helio-obd) |
 
 Der Sunny Home Manager 2.0 spricht selbst kein Modbus; seine Messwerte kommen über die
 Wechselrichter. Hausverbrauch = AC aller Wechselrichter (beim Hybrid inkl. Batterie) + Bezug − Einspeisung.
@@ -56,6 +57,34 @@ Leistungsvorgabe des Storage (40151/40149), wenn sie nicht ins Auto entladen sol
   den ganzen AC-Ausgang samt PV, deshalb sperrt die App dort nicht. Die Sperre wird jede Minute
   erneuert, bei weiterer Entladung schneller; wirkt sie nicht, meldet die App das.
 - `HELIO_CONTROL=false` schaltet alle Schreibzugriffe ab (nur Anzeige).
+
+## Auto-Akkustand (helio-obd)
+
+Den Akkustand des Autos liefert der selbstgebaute OBD-Adapter **helio-obd** (Repository
+`helio-obd`: ESP32 + CAN-Transceiver am OBD-Port, Firmware, Verdrahtung und API dort).
+Helio bindet ihn als Gerätetyp `helio_obd` an (`helio/devices.py`, Klasse `HelioObd`):
+
+- **Nur Anzeige.** Helio fragt `GET http://<host>:<port>/api/state` ab und schreibt nie etwas an
+  den Adapter. Die Ladesteuerung nutzt den Wert nicht; er steht auf *Laden → Wallbox* unter dem
+  Zustand der Wallbox („Akku Auto: 72 % · gemessen vor 2 min“).
+- **Der Adapter schläft absichtlich**, solange das Auto ruht (er arbeitet nur, wenn das Auto lädt
+  oder eingeschaltet ist). Deshalb:
+  - Die Abfrage läuft im Hintergrund, höchstens alle 30 s, mit 4 s Zeitlimit. Ein schlafender
+    Adapter verzögert weder die Messrunde noch die Ladesteuerung.
+  - Der letzte Akkustand bleibt mit dem Zeitpunkt der Messung stehen (`soc_time`, Uhr des
+    Adapters per NTP); die Oberfläche zeigt ihn mit „Stand vor …“.
+  - Keine Meldung „nicht erreichbar“/„wieder erreichbar“, und die Startmeldung („Helio gestartet,
+    x von y Geräten erreichbar“) zählt ihn nicht mit.
+- **Live-Daten:** `vehicle` im Live-Zustand (`/api/live`, Stream) mit `soc` (%, `null` solange der
+  Adapter die Formel noch nicht kennt), `soc_time`, `online`, `last_ok`, `car_awake`,
+  `board_volts`, `firmware`, `discovery` (Suchmodus des Adapters noch aktiv) und `soc_error`.
+  `vehicle` ist `null`, wenn kein Adapter eingerichtet ist.
+- **Analyse:** Akkustand (`soc`) und Bordspannung (`board_volts`) landen wie alle Messwerte als
+  Kanäle in der freien Analyse, solange der Adapter erreichbar ist (also während des Ladens).
+- **Einrichten:** In der Standardliste steht der Eintrag „Auto“ (`car`, ausgeschaltet,
+  ohne Adresse). Unter *Einstellungen → Geräte* die IP eintragen (HTTP-Port 80) und einschalten. Wer
+  eine eigene Geräteliste gespeichert hat, fügt ihn mit „Auto-Akkustand (helio-obd, OBD-Adapter)“
+  hinzu. Im Simulator gibt es ihn nicht.
 
 ## Simulator
 

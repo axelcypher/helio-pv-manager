@@ -44,11 +44,14 @@ def real_devices() -> list[dict[str, Any]]:
         # address unknown: 192.0.2.90:8080 turned out to be the battery, not the
         # wallbox (28.11.2026); stays off until the wallbox and its register map are found
         {"id": "wallbox", "name": "ABB Terra AC 11", "kind": "abb_terra_ac", "host": "", "port": 8080, "unit": 1, "function": 3, "transport": "rtu_over_tcp", "register_map": "abb_v1.7", "enabled": False, "allow_writes": False},
+        # vehicle adapter helio-obd: state of charge over HTTP, read-only
+        {"id": "car", "name": "Auto", "kind": "helio_obd", "host": "", "port": 80, "enabled": False, "allow_writes": False},
     ]
 
 
 def simulated_devices(host: str, base_port: int = 1502) -> list[dict[str, Any]]:
-    devices = [d for d in real_devices() if d["kind"] != "sma_energy_meter"]
+    # the simulator has no Speedwire meter and no vehicle adapter
+    devices = [d for d in real_devices() if d["kind"] not in ("sma_energy_meter", "helio_obd")]
     for i, dev in enumerate(devices):
         # the simulated wallbox speaks RTU over TCP like the real gateway
         dev.update(host=host, port=base_port + i, enabled=True, allow_writes=True)

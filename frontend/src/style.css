@@ -688,3 +688,6 @@ button.link { background: none; border: 0; padding: 0; color: var(--brand-strong
 .forecast-row dd { margin: 2px 0 0; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
 .forecast-row dd .unit { font-size: var(--fs-xs); font-weight: var(--fw-regular); color: var(--text-2); margin-left: 3px; }
 .field-inline select { max-width: 320px; }
+
+/* car battery from the helio-obd adapter, under the wallbox state */
+.car-battery { margin: 0.25rem 0 0.75rem; }

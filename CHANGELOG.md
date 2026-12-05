@@ -4,6 +4,24 @@ Alle nennenswerten Änderungen an Helio. Format nach [Keep a Changelog](https://
 Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images tragen den Tag
 `sha-<commit>`.
 
+## 2026-12-05
+
+### Hinzugefügt
+
+- **Auto-Akkustand über den OBD-Adapter helio-obd**: neuer Gerätetyp
+  `helio_obd`, liest `GET /api/state` des Adapters. Nur Anzeige auf *Laden → Wallbox* und als
+  `vehicle` in den Live-Daten; die Ladesteuerung nutzt ihn nicht. Der Adapter schläft, solange das
+  Auto ruht: Abfrage im Hintergrund (höchstens alle 30 s, 4 s Zeitlimit), letzter Wert mit
+  Messzeitpunkt bleibt stehen, keine Offline-Meldungen. Standardliste: Eintrag „Auto“
+  (ausgeschaltet, ohne Adresse).
+- Akkustand und Bordspannung des Autos als Kanäle in der freien Analyse.
+
+### Geändert
+
+- Messkanäle der Analyse lassen Zeitstempel (`*_time`) aus.
+- Geräte-Editor: Felder je nach Typ (Modbus, Speedwire, HTTP); Hinweis, dass der Auto-Adapter
+  schlafen darf.
+
 ## 2026-12-04
 
 ### Hinzugefügt

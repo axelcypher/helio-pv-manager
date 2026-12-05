@@ -1,5 +1,5 @@
 """Device drivers: SMA Sunny Boy, SMA Sunny Tripower Smart Energy (hybrid), SMA Sunny Boy
-Storage (with grid values), ABB Terra AC.
+Storage (with grid values), ABB Terra AC, and the vehicle adapter helio-obd (HTTP, read-only).
 
 SMA registers from the SMA Modbus documentation (unit ID 3; the Sunny Boys at the site
 answer FC 4, input registers, which is the default here; FC 3 reads the same values):
@@ -45,6 +45,8 @@ import asyncio
 import logging
 import socket
 import struct
+
+import httpx
 
 from .modbus import ModbusDevice, ModbusExceptionResponse, decode, encode_u32
 
@@ -466,13 +468,97 @@ class SmaEnergyMeter(Driver):
             self._transport = None
 
 
-DRIVERS = {cls.kind: cls for cls in (SmaInverter, SmaHybrid, SmaStorage, AbbTerraAC, SmaEnergyMeter)}
+def _num(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+class HelioObd(Driver):
+    """Vehicle adapter helio-obd: an ESP32 on the OBD port of
+    the car that reads the state of charge over CAN and serves it as JSON at
+    `GET http://<host>:<port>/api/state`. Helio only reads from it; it never writes, and the
+    charging control does not use its values.
+
+    The adapter sleeps whenever the car rests (it only works while the car charges or is on),
+    so "not reachable" is its normal state most of the day. Therefore:
+    - the request runs in a background task: a sleeping adapter (connect timeout) never
+      delays the poll round, and with it the charging control;
+    - it is asked at most every MIN_INTERVAL_S seconds;
+    - the last values stay in `state.values` while it is offline, with `soc_time` (when the
+      adapter measured the state of charge) and `state.last_ok` (when Helio last reached it);
+    - `sleepy = True`: the engine sends no offline/back-online notices for it.
+    """
+
+    kind = "helio_obd"
+    sleepy = True
+    MIN_INTERVAL_S = 30.0
+    TIMEOUT_S = 4.0
+
+    def __init__(self, conf: dict[str, Any], transport: httpx.AsyncBaseTransport | None = None):
+        self.conf = conf
+        self.id = conf["id"]
+        self.name = conf.get("name") or conf["id"]
+        self.writes_allowed = False
+        self.conn = None
+        self.state = DeviceState(self.id, self.name, self.kind)
+        self.url = f"http://{conf['host']}:{int(conf.get('port') or 80)}/api/state"
+        self._transport = transport  # tests inject an httpx.MockTransport
+        self._task: asyncio.Task | None = None
+        self._last_try = float("-inf")
+
+    async def poll(self) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=self.TIMEOUT_S, transport=self._transport) as client:
+            r = await client.get(self.url)
+            r.raise_for_status()
+            data = r.json()
+        if not isinstance(data, dict):
+            raise RuntimeError("Antwort des Adapters ist kein JSON-Objekt")
+        soc = data.get("soc") if isinstance(data.get("soc"), dict) else {}
+        value = _num(soc.get("value"))
+        return {
+            # percent, None until the adapter knows the state-of-charge formula
+            "soc": value if value is not None and 0 <= value <= 100 else None,
+            # unix time of that measurement (adapter clock, NTP), None if never measured
+            "soc_time": int(soc["time"]) if _num(soc.get("time")) else None,
+            "soc_error": str(soc.get("error") or ""),
+            "car_awake": bool(data.get("car_awake")),
+            "board_volts": _num(data.get("volts")),
+            "firmware": str(data.get("fw") or ""),
+            "discovery": bool((data.get("discovery") or {}).get("enabled")) if isinstance(data.get("discovery"), dict) else False,
+        }
+
+    async def _fetch(self) -> None:
+        try:
+            values = await self.poll()
+        except Exception as exc:  # noqa: BLE001 - asleep or unreachable: keep the last values
+            self.state.online = False
+            self.state.last_error = str(exc) or type(exc).__name__
+        else:
+            self.state.values = values
+            self.state.online = True
+            self.state.last_ok = time.time()
+            self.state.last_error = None
+
+    async def update(self) -> DeviceState:
+        """Starts a background request when due and returns at once with the last state."""
+        now = time.monotonic()
+        if (self._task is None or self._task.done()) and now - self._last_try >= self.MIN_INTERVAL_S:
+            self._last_try = now
+            self._task = asyncio.create_task(self._fetch())
+        return self.state
+
+    def close(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+
+
+DRIVERS = {cls.kind: cls for cls in (SmaInverter, SmaHybrid, SmaStorage, AbbTerraAC, SmaEnergyMeter, HelioObd)}
 DRIVER_LABELS = {
     "sma_inverter": "SMA Wechselrichter",
     "sma_hybrid": "SMA Hybrid-Wechselrichter (PV und Batterie)",
     "sma_storage": "SMA Batteriewechselrichter",
     "sma_energy_meter": "SMA Home Manager / Energy Meter (Speedwire)",
     "abb_terra_ac": "ABB Terra AC Wallbox",
+    "helio_obd": "Auto-Akkustand (helio-obd, OBD-Adapter)",
 }
 
 

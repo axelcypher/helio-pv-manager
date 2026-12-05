@@ -39,8 +39,9 @@ PERFORMANCE_RATIO = 0.85  # losses from irradiance on the panel to AC (heat, wir
 # azimuth as PVGIS and Open-Meteo count it: 0 = south, -90 = east, 90 = west
 AZIMUTH = {"Süd": 0, "Südost": -45, "Ost": -90, "Nordost": -135, "Nord": 180, "Nordwest": 135, "West": 90, "Südwest": 45}
 
-# measurements kept for the free charts: numeric device values, not counters or codes
-_SKIP_SUFFIX = ("_wh", "_code", "_total")
+# measurements kept for the free charts: numeric device values, not counters, codes or
+# timestamps (helio-obd reports soc_time next to soc)
+_SKIP_SUFFIX = ("_wh", "_code", "_total", "_time")
 _SKIP_KEYS = {"serial", "status", "unit_id", "susy_id"}
 CHANNEL_DAYS = 90  # device channels are kept at most this long (channels × 288 rows a day)
 
