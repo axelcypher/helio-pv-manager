@@ -492,6 +492,8 @@ class HelioObd(Driver):
     sleepy = True
     MIN_INTERVAL_S = 30.0
     TIMEOUT_S = 4.0
+    # the adapter serves HTTP on 8080, the port the VPN firewall already allows for Modbus
+    DEFAULT_PORT = 8080
 
     def __init__(self, conf: dict[str, Any], transport: httpx.AsyncBaseTransport | None = None):
         self.conf = conf
@@ -500,7 +502,7 @@ class HelioObd(Driver):
         self.writes_allowed = False
         self.conn = None
         self.state = DeviceState(self.id, self.name, self.kind)
-        self.url = f"http://{conf['host']}:{int(conf.get('port') or 80)}/api/state"
+        self.url = f"http://{conf['host']}:{int(conf.get('port') or self.DEFAULT_PORT)}/api/state"
         self._transport = transport  # tests inject an httpx.MockTransport
         self._task: asyncio.Task | None = None
         self._last_try = float("-inf")

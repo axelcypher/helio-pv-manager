@@ -9,8 +9,9 @@ Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images 
 ### Hinzugefügt
 
 - **Auto-Akkustand über den OBD-Adapter helio-obd**: neuer Gerätetyp
-  `helio_obd`, liest `GET /api/state` des Adapters. Nur Anzeige auf *Laden → Wallbox* und als
-  `vehicle` in den Live-Daten; die Ladesteuerung nutzt ihn nicht. Der Adapter schläft, solange das
+  `helio_obd`, liest `GET /api/state` des Adapters (HTTP, Standardport 8080, dieselbe
+  VPN-Freigabe wie die Modbus-Gateways). Nur Anzeige auf *Laden → Wallbox* und als `vehicle` in
+  den Live-Daten; die Ladesteuerung nutzt ihn nicht. Der Adapter schläft, solange das
   Auto ruht: Abfrage im Hintergrund (höchstens alle 30 s, 4 s Zeitlimit), letzter Wert mit
   Messzeitpunkt bleibt stehen, keine Offline-Meldungen. Standardliste: Eintrag „Auto“
   (ausgeschaltet, ohne Adresse).

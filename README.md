@@ -14,7 +14,7 @@ nach PV-Überschuss gesteuert und lädt ohne die App weiter wie bisher.
 | SMA Sunny Boy 4.0 | 192.0.2.11:502, Unit 3, FC 4 | wie oben (zweite Quelle für die Netzwerte) |
 | SMA Sunny Tripower 8.0 SE (Hybrid) + Batterie | 192.0.2.12:502, Unit 3, FC 4 | PV = 30773 + 30961 (DC A/B), 30775 AC-Leistung inkl. Batterie, 30845 SoC, 31393/31395 Lade-/Entladeleistung, 30955 Batteriestatus, Netzwerte wie oben; 31397/31401 fehlen (Batterie-Energie wird integriert) |
 | ABB Terra AC 11 | Adresse unbekannt (192.0.2.90:8080 ist die Batterie, nicht die Wallbox; die App fragt diese Adresse nie ab) | 4006h–401Eh lesen, 4100h Stromgrenze, 4105h Sitzung, 4106h/4020h Timeout (ABB *Terra AC Modbus Communication* v1.7); ab Firmware 1.8 (Dokument v1.9+) zusätzlich 4004h Firmware und 4109h/4024h Rückfallgrenze; am Gateway bisher Exception 02, daher deaktiviert und „nicht verifiziert“ |
-| Auto-Akkustand: Adapter **helio-obd** (ESP32 am OBD-Port des Auto) | im WLAN in der Anlage, HTTP Port 80 (Adresse unter *Einstellungen → Geräte*) | kein Modbus: `GET /api/state` (JSON), nur lesend; siehe [Auto-Akkustand](#auto-akkustand-helio-obd) |
+| Auto-Akkustand: Adapter **helio-obd** (ESP32 am OBD-Port des Auto) | im WLAN in der Anlage, HTTP Port 8080 (Adresse unter *Einstellungen → Geräte*) | kein Modbus: `GET /api/state` (JSON), nur lesend; siehe [Auto-Akkustand](#auto-akkustand-helio-obd) |
 
 Der Sunny Home Manager 2.0 spricht selbst kein Modbus; seine Messwerte kommen über die
 Wechselrichter. Hausverbrauch = AC aller Wechselrichter (beim Hybrid inkl. Batterie) + Bezug − Einspeisung.
@@ -82,9 +82,13 @@ Helio bindet ihn als Gerätetyp `helio_obd` an (`helio/devices.py`, Klasse `Heli
 - **Analyse:** Akkustand (`soc`) und Bordspannung (`board_volts`) landen wie alle Messwerte als
   Kanäle in der freien Analyse, solange der Adapter erreichbar ist (also während des Ladens).
 - **Einrichten:** In der Standardliste steht der Eintrag „Auto“ (`car`, ausgeschaltet,
-  ohne Adresse). Unter *Einstellungen → Geräte* die IP eintragen (HTTP-Port 80) und einschalten. Wer
+  ohne Adresse). Unter *Einstellungen → Geräte* die IP eintragen (HTTP-Port 8080) und einschalten. Wer
   eine eigene Geräteliste gespeichert hat, fügt ihn mit „Auto-Akkustand (helio-obd, OBD-Adapter)“
   hinzu. Im Simulator gibt es ihn nicht.
+- **Netz:** Helio fragt den Adapter ab, der Adapter verbindet sich nie zu Helio. Nötig ist nur
+  der Weg Helio → Adapter auf TCP 8080, also dieselbe VPN-Freigabe wie für die Modbus-Gateways.
+  Feste IP per DHCP-Reservierung (MAC `02:00:00:00:00:01`); `helio-obd.local` (mDNS) löst im
+  Container meist nicht auf.
 
 ## Simulator
 

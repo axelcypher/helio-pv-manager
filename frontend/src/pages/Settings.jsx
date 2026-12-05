@@ -238,7 +238,7 @@ const NEW_DEVICE = {
   sma_storage: { name: 'Batteriespeicher', port: 502, unit: 3, function: 4, transport: 'tcp' },
   sma_energy_meter: { name: 'Home Manager', port: 9522, serial: '', multicast: true },
   abb_terra_ac: { name: 'Wallbox', port: 8080, unit: 1, function: 3, transport: 'rtu_over_tcp', register_map: 'abb_v1.7' },
-  helio_obd: { name: 'Auto', port: 80 },
+  helio_obd: { name: 'Auto', port: 8080 },
 }
 
 function Devices({ devices, meta, live, save }) {

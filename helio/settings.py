@@ -45,7 +45,7 @@ def real_devices() -> list[dict[str, Any]]:
         # wallbox (28.11.2026); stays off until the wallbox and its register map are found
         {"id": "wallbox", "name": "ABB Terra AC 11", "kind": "abb_terra_ac", "host": "", "port": 8080, "unit": 1, "function": 3, "transport": "rtu_over_tcp", "register_map": "abb_v1.7", "enabled": False, "allow_writes": False},
         # vehicle adapter helio-obd: state of charge over HTTP, read-only
-        {"id": "car", "name": "Auto", "kind": "helio_obd", "host": "", "port": 80, "enabled": False, "allow_writes": False},
+        {"id": "car", "name": "Auto", "kind": "helio_obd", "host": "", "port": 8080, "enabled": False, "allow_writes": False},
     ]
 
 

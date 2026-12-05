@@ -19,7 +19,7 @@ STATE = {
 
 
 def _driver(handler):
-    conf = {"id": "car", "name": "car1", "kind": "helio_obd", "host": "10.0.0.31", "port": 80, "enabled": True}
+    conf = {"id": "car", "name": "car1", "kind": "helio_obd", "host": "10.0.0.31", "port": 8080, "enabled": True}
     return HelioObd(conf, transport=httpx.MockTransport(handler))
 
 
@@ -31,7 +31,7 @@ def test_poll_maps_the_adapter_state():
         return httpx.Response(200, json=STATE)
 
     v = asyncio.run(_driver(handler).poll())
-    assert seen == [("GET", "http://10.0.0.31/api/state")]  # read-only: one GET, nothing else
+    assert seen == [("GET", "http://10.0.0.31:8080/api/state")]  # read-only: one GET, nothing else
     assert v["soc"] == 72.5 and v["soc_time"] == 1796424742 and v["car_awake"] is True
     assert v["board_volts"] == 13.8 and v["firmware"] == "0.1.2" and v["discovery"] is False
 
@@ -87,6 +87,12 @@ def test_update_asks_at_most_every_interval():
 
     asyncio.run(main())
     assert len(calls) == 1  # MIN_INTERVAL_S = 30 s
+
+
+def test_default_port_is_8080():
+    d = HelioObd({"id": "car", "kind": "helio_obd", "host": "10.0.0.31", "enabled": True})
+    assert d.url == "http://10.0.0.31:8080/api/state"
+    assert next(x for x in real_devices() if x["kind"] == "helio_obd")["port"] == 8080
 
 
 def test_needs_a_host_and_is_not_simulated():
