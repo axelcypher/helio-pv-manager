@@ -72,13 +72,10 @@ export function Charging({ live }) {
         {ctl?.storage_hold && !ctl?.storage_error && <Notice>Die Batterie ist gerade gesperrt, damit sie nicht ins Auto entlädt.</Notice>}
         {ctl?.storage_error && <Notice kind="warn">{ctl.storage_error}. Die App versucht es weiter.</Notice>}
         {data?.control_enabled && !s.fallback_verified && !s.safety_override && (
-          <Notice kind="warn">Sicherheitsmodus: Solange nicht geprüft ist, dass die Wallbox ohne Helio von selbst weiterlädt, pausiert die App das Auto nie, sondern lädt mindestens langsam. „Aus“ ist bis dahin gesperrt. Prüfen unter „Für Fachleute → Tests an der Wallbox → Rückfallverhalten testen“.</Notice>
+          <Notice kind="warn">Sicherheitsmodus: Solange nicht geprüft ist, dass die Wallbox ohne Helio von selbst weiterlädt, pausiert die App das Auto nie, sondern lädt mindestens langsam. „Aus“ ist bis dahin gesperrt. Prüfen unter „Ausfallsicherheit → Für Fachleute → Tests an der Wallbox → Rückfallverhalten testen“.</Notice>
         )}
         {data?.control_enabled && !s.fallback_verified && s.safety_override && (
-          <Notice kind="warn">Sicherheitsmodus bewusst aufgehoben: Helio pausiert das Auto und „Aus“ ist wählbar. Stürzt Helio während einer Pause ab, bleibt das Auto pausiert, bis Helio wieder läuft. Beim normalen Beenden stellt Helio den Rückfallstrom ein.</Notice>
-        )}
-        {data?.control_enabled && !s.fallback_verified && (
-          <Toggle checked={!!s.safety_override} onChange={toggleOverride} label="Sicherheitsmodus aufheben (Pause und „Aus“ ohne bestandenen Rückfalltest)" />
+          <Notice kind="warn">Sicherheitsmodus bewusst aufgehoben: Helio pausiert das Auto und „Aus“ ist wählbar. Stürzt Helio während einer Pause ab, bleibt das Auto pausiert, bis Helio wieder läuft. Beim normalen Beenden stellt Helio den Rückfallstrom ein. Der Schalter steht unter „Ausfallsicherheit → Für Fachleute“.</Notice>
         )}
       </Card>
 
@@ -164,6 +161,9 @@ export function Charging({ live }) {
             <Field label="Kommunikations-Timeout (s)" hint="10 bis 65535"><DecimalInput min={10} max={65535} value={s.comm_timeout_s} onCommit={saveNum('comm_timeout_s')} /></Field>
             <Field label="Vorgabe erneuern alle (s)" hint="höchstens der halbe Timeout"><DecimalInput min={5} max={600} value={s.heartbeat_s} onCommit={saveNum('heartbeat_s')} /></Field>
           </div>
+          {data?.control_enabled && !s.fallback_verified && (
+            <Toggle checked={!!s.safety_override} onChange={toggleOverride} label="Sicherheitsmodus aufheben (Pause und „Aus“ ohne bestandenen Rückfalltest)" />
+          )}
           <Tests data={data} reload={reload} />
         </details>
       </Card>

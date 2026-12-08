@@ -45,7 +45,7 @@ Leistungsvorgabe des Storage (40151/40149), wenn sie nicht ins Auto entladen sol
   (65535 s); bis beides bestanden ist, pausiert sie nie. Ein Wechsel der Wallbox-Verbindung
   setzt beides zurück. Danach wird der vorherige Zustand wiederhergestellt (die Rückfallgrenze
   bleibt auf dem Rückfallstrom).
-- **Sicherheitsmodus aufheben** (Schalter unter *Laden → Wallbox*, `charging.safety_override`):
+- **Sicherheitsmodus aufheben** (Schalter unter *Laden → Ausfallsicherheit → Für Fachleute*, `charging.safety_override`):
   erlaubt Pause und „Aus“ ohne bestandenen Rückfalltest. Bewusst in Kauf genommen: Stürzt Helio
   während einer Pause ab, bleibt das Auto pausiert, bis Helio wieder läuft. Testergebnisse und
   der lange Timeout bleiben davon unberührt; ausschalten geht erst, wenn nicht „Aus“ gewählt ist.

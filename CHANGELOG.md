@@ -4,6 +4,14 @@ Alle nennenswerten Änderungen an Helio. Format nach [Keep a Changelog](https://
 Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images tragen den Tag
 `sha-<commit>`.
 
+## 2026-12-08
+
+### Geändert
+
+- Der Schalter **Sicherheitsmodus aufheben** steht nicht mehr oben in der Karte *Laden → Wallbox*,
+  sondern unter *Laden → Ausfallsicherheit → Für Fachleute* bei den Tests an der Wallbox. Die
+  Hinweise oben bleiben und nennen den neuen Ort.
+
 ## 2026-12-05
 
 ### Hinzugefügt
