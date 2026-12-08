@@ -241,6 +241,31 @@ const NEW_DEVICE = {
   helio_obd: { name: 'Auto', port: 8080 },
 }
 
+// standard state-of-charge request; other requests are entered by the name the adapter reports
+const DEFAULT_FORMULA = { probe: 'obd_015b', byte_index: 2, byte_count: 1, scale: 100 / 255, offset: 0 }
+
+/** Formula with which Helio computes the state of charge from the adapter's discovery answers
+ * while the adapter has no formula of its own; empty = standard PID 015B (A × 100 / 255). */
+function SocFormula({ dev, onChange }) {
+  const f = dev.soc_formula || null
+  const set = (patch) => onChange({ ...DEFAULT_FORMULA, ...(f || {}), ...patch })
+  return (
+    <div class="form-grid">
+      <Field label="Akkustand aus Anfrage" hint="solange der Adapter keine eigene Formel hat; Helio zeigt den Wert dann mit „ca.“">
+        <input value={f?.probe || ''} maxLength={32} placeholder="Standard (obd_015b)" onChange={(e) => { const probe = e.currentTarget.value.trim().toLowerCase(); onChange(probe ? { ...DEFAULT_FORMULA, ...(f || {}), probe } : null) }} />
+      </Field>
+      {f && <Field label="Byte (ab 0)"><DecimalInput min={0} max={63} value={f.byte_index} onValue={(v) => set({ byte_index: Math.trunc(v) })} /></Field>}
+      {f && (
+        <Field label="Länge">
+          <select value={f.byte_count || 1} onChange={(e) => set({ byte_count: Number(e.currentTarget.value) })}><option value="1">1 Byte</option><option value="2">2 Bytes</option></select>
+        </Field>
+      )}
+      {f && <Field label="Faktor"><DecimalInput min={-1000} max={1000} value={f.scale} onValue={(v) => set({ scale: v })} /></Field>}
+      {f && <Field label="Versatz"><DecimalInput min={-1000} max={1000} value={f.offset} onValue={(v) => set({ offset: v })} /></Field>}
+    </div>
+  )
+}
+
 function Devices({ devices, meta, live, save }) {
   const [rows, setRows] = useState(devices)
   const [kind, setKind] = useState('sma_inverter')
@@ -298,6 +323,7 @@ function Devices({ devices, meta, live, save }) {
                 )}
                 {speedwire && <Field label="Seriennummer" hint="leer = jede"><input value={d.serial || ''} onInput={(e) => upd(i, { serial: e.currentTarget.value.trim() })} /></Field>}
               </div>
+              {sleepy && <SocFormula dev={d} onChange={(f) => upd(i, { soc_formula: f })} />}
               {(d.kind === 'sma_inverter' || d.kind === 'sma_hybrid') && <Toggle checked={!!d.grid_meter} onChange={(v) => upd(i, { grid_meter: v })} label="liefert Netzbezug und Einspeisung (vom Home Manager)" />}
               {writable && (
                 <Toggle checked={!!d.allow_writes} onChange={(v) => upd(i, { allow_writes: v })} label="Helio darf an dieses Gerät schreiben (steuern)" />

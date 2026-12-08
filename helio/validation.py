@@ -109,6 +109,28 @@ def check_devices(devices: Any) -> None:
         for key in ("name", "serial", "register_map"):
             if key in dev and (not isinstance(dev[key], str) or len(dev[key]) > 100):
                 raise Invalid(f"{dev['id']}: {key} Text")
+        if dev.get("soc_formula") is not None:
+            check_soc_formula(dev["id"], dev["soc_formula"])
+
+
+_PROBE = re.compile(r"^[a-z0-9_]{1,32}$")
+
+
+def check_soc_formula(dev_id: str, f: Any) -> None:
+    """State-of-charge formula for a helio-obd adapter, computed by Helio from the adapter's
+    discovery answers: probe name, byte index/count, scale and offset (like the firmware)."""
+    if not isinstance(f, dict) or set(f) - {"probe", "byte_index", "byte_count", "scale", "offset"}:
+        raise Invalid(f"{dev_id}: Akkustand-Formel: probe, byte_index, byte_count, scale, offset")
+    if not isinstance(f.get("probe"), str) or not _PROBE.match(f["probe"]):
+        raise Invalid(f"{dev_id}: Akkustand-Formel: Name der Anfrage (z. B. probe_1)")
+    bi, bc = f.get("byte_index"), f.get("byte_count", 1)
+    if not isinstance(bi, int) or isinstance(bi, bool) or not 0 <= bi <= 63:
+        raise Invalid(f"{dev_id}: Akkustand-Formel: Byte 0 bis 63")
+    if bc not in (1, 2) or isinstance(bc, bool):
+        raise Invalid(f"{dev_id}: Akkustand-Formel: 1 oder 2 Bytes")
+    for key in ("scale", "offset"):
+        if not _is_number(f.get(key)) or not -1000 <= f[key] <= 1000:
+            raise Invalid(f"{dev_id}: Akkustand-Formel: {key} Zahl")
 
 
 _INPUT = re.compile(r"^[a-z0-9_-]{1,32}:[AB]$")

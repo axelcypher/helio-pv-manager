@@ -72,6 +72,16 @@ Helio bindet ihn als Gerätetyp `helio_obd` an (`helio/devices.py`, Klasse `Heli
   mit dem Auto an der Wallbox und dem Messzeitpunkt und den anderen Autos mit letztem Wert und
   Alter („Zweitwagen · 81 % · Stand vor 12 min“, gedämpft); dazu in der Karte *Wallbox*
   (`frontend/src/vehicles.js`).
+- **Akkustand ohne Formel im Adapter:** Solange der Adapter selbst keinen Wert liefert
+  (`soc.value` leer, Formel noch nicht gesetzt), liest Helio zusätzlich `GET /api/probes` (die
+  letzten Antworten der Suchanfragen, ebenfalls nur lesend) und rechnet den Akkustand selbst, nach
+  derselben Regel wie die Firmware (Byte bzw. zwei Bytes × Faktor + Versatz, unplausible Werte
+  verworfen). Standard ist die OBD-II-PID `015B` (Akku des Hybrid-/E-Antriebs, A × 100 / 255);
+  eine eigene Formel steht je Adapter unter *Einstellungen → Geräte → Verbindung* („Akkustand aus
+  Anfrage“, gespeichert als `soc_formula`). Ein so geschätzter Wert trägt `soc_estimated: true`
+  und steht mit „ca.“ da; sobald der Adapter einen eigenen Wert liefert, gilt seiner.
+- **Mit nur einem Auto** steht dessen letzter Wert auch dann am Auto, wenn es gerade nicht lädt
+  (mit „Stand …“); bei mehreren Autos nur der des ladenden.
 - **Welches Auto lädt (Schätzung):** Die Wallbox lädt und genau ein Adapter antwortet mit wachem
   Auto (`car_awake`, Antwort höchstens 90 s alt); dieses Auto bekommt `at_wallbox: true`. Antworten zwei wache Autos, schläft
   der Adapter oder ist das Auto nur eingesteckt (voll, pausiert), ist keines markiert. Lädt ein Auto

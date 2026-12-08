@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { api, useApi } from '../api'
 import { Card, Stat, Toggle, Field, Notice, DecimalInput } from '../components/ui'
 import { power, kwh, num, eur, dateTime, duration, ago } from '../format'
-import { cars } from '../vehicles'
+import { cars, socText } from '../vehicles'
 
 const MODE_INFO = {
   pv: { title: 'Nur Sonnenstrom', text: 'Lädt nur, wenn die Sonne mehr liefert als das Haus braucht.' },
@@ -179,7 +179,7 @@ export function Charging({ live }) {
 function CarBattery({ car }) {
   const when = car.soc_time ? ago(car.soc_time) : 'zu unbekannter Zeit'
   let text
-  if (car.soc != null) text = `${num(car.soc)} %`
+  if (car.soc != null) text = socText(car)
   else if (car.discovery) text = 'wird noch eingerichtet'
   else text = 'noch kein Wert'
   const sub = car.soc != null

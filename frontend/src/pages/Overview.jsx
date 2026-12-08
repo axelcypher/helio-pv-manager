@@ -2,7 +2,7 @@ import { useMemo } from 'preact/hooks'
 import { useApi } from '../api'
 import { EnergyFlow } from '../components/EnergyFlow'
 import { HouseFlow } from '../components/HouseFlow'
-import { carBattery, carNotes } from '../vehicles'
+import { carBattery, carNotes, socText } from '../vehicles'
 import { Chart, COLORS, themeVars } from '../components/Chart'
 import { dayOption, estimatedRanges } from '../components/options'
 import { rangeText } from './History'
@@ -319,7 +319,7 @@ function WallboxCard({ live }) {
       {wb ? (
         <>
           <div class={`state-pill ${wb.charging ? 'charging' : wb.plugged ? 'plugged' : ''}`}>{wb.state_text}</div>
-          {car.current && <div class="muted small car-soc" title={car.titles[0]}>{car.current.name}: {car.current.soc != null ? `Akkustand ${num(car.current.soc)} %` : 'Akkustand noch unbekannt'}</div>}
+          {car.current && <div class="muted small car-soc" title={car.titles[0]}>{car.current.name}: {car.current.soc != null ? `Akkustand ${socText(car.current)}` : 'Akkustand noch unbekannt'}</div>}
           <div class="tiles two">
             <Tile label="Leistung" value={power(wb.power_w)} />
             <Tile label="Diese Ladung" value={kwh(wb.session_wh)} />

@@ -201,3 +201,111 @@ def test_no_car_is_marked_during_a_wallbox_test_or_with_an_old_answer(tmp_path):
     eng.controller.silence_wallbox_until = 0.0
     assert eng._snapshot(1796424742.0)["vehicles"][0]["at_wallbox"] is True
     assert eng._snapshot(1796424742.0 + 120)["vehicles"][0]["at_wallbox"] is False  # answer 2 min old
+
+
+NO_FORMULA = {**STATE, "soc": {"value": None, "time": None, "raw": "", "error": ""}}
+PROBES = [
+    {"name": "probe_1", "last_time": 1796420000, "last_answer": "62 01 00 00 A0 00"},
+    {"name": "obd_015b", "last_time": 1796421000, "last_answer": "41 5B A3"},
+]
+
+
+def _probe_driver(probes, conf_extra=None):
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path))
+        if request.url.path == "/api/probes":
+            return httpx.Response(200, json=probes)
+        return httpx.Response(200, json=NO_FORMULA)
+
+    conf = {"id": "car", "name": "Auto", "kind": "helio_obd", "host": "10.0.0.31", "port": 8080, "enabled": True, **(conf_extra or {})}
+    return HelioObd(conf, transport=httpx.MockTransport(handler)), seen
+
+
+def test_without_adapter_formula_helio_estimates_from_pid_015b():
+    d, seen = _probe_driver(PROBES)
+    v = asyncio.run(d.poll())
+    assert seen == [("GET", "/api/state"), ("GET", "/api/probes")]  # still read-only
+    assert v["soc"] == 63.9 and v["soc_estimated"] is True  # 0xA3 * 100 / 255
+    assert v["soc_time"] == 1796421000
+
+
+def test_formula_from_settings_replaces_the_default():
+    formula = {"probe": "probe_1", "byte_index": 4, "byte_count": 1, "scale": 0.5, "offset": -5}
+    d, _ = _probe_driver(PROBES, {"soc_formula": formula})
+    v = asyncio.run(d.poll())
+    assert v["soc"] == 75.0 and v["soc_estimated"] and v["soc_time"] == 1796420000
+
+
+def test_adapter_value_wins_and_probes_are_not_asked():
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        return httpx.Response(200, json=STATE)
+
+    v = asyncio.run(_driver(handler).poll())
+    assert seen == ["/api/state"] and v["soc"] == 72.5 and v["soc_estimated"] is False
+
+
+def test_no_usable_answer_leaves_the_value_empty():
+    for probes in ([], [{"name": "obd_015b", "last_answer": "7F 01 12"}], [{"name": "obd_015b", "last_answer": "41 5B"}], "x"):
+        d, _ = _probe_driver(probes)
+        v = asyncio.run(d.poll())
+        assert v["soc"] is None and v["soc_estimated"] is False
+
+
+def test_compute_soc_matches_the_firmware_rule():
+    f = {"byte_index": 2, "byte_count": 2, "scale": 0.1, "offset": 0}
+    assert HelioObd.compute_soc(f, "62 01 02 58") == 60.0  # 0x0258 = 600
+    assert HelioObd.compute_soc(f, "62 01 FF FF") is None  # implausible
+    assert HelioObd.compute_soc(f, "zz") is None
+
+
+def test_settings_validate_the_soc_formula():
+    import pytest
+
+    from helio.validation import Invalid, check_devices
+
+    base = {"id": "car", "kind": "helio_obd", "host": "", "port": 8080, "enabled": False}
+    check_devices([{**base, "soc_formula": {"probe": "probe_1", "byte_index": 4, "byte_count": 1, "scale": 0.5, "offset": -5}}])
+    check_devices([{**base, "soc_formula": None}])
+    with pytest.raises(Invalid):  # a custom formula needs its own scale and offset
+        check_devices([{**base, "soc_formula": {"probe": "probe_1", "byte_index": 4}}])
+    for bad in ({"probe": "x;y", "byte_index": 1, "scale": 1, "offset": 0}, {"probe": "a", "byte_index": 99, "scale": 1, "offset": 0}, {"probe": "a", "byte_index": 1, "byte_count": 3, "scale": 1, "offset": 0}, {"probe": "a", "byte_index": 1, "scale": "1", "offset": 0}, {"probe": "a", "byte_index": 1, "scale": 1, "offset": 0, "x": 1}):
+        with pytest.raises(Invalid):
+            check_devices([{**base, "soc_formula": bad}])
+
+
+def test_compute_soc_clamps_and_rejects_negative_answers():
+    f = {"byte_index": 2, "byte_count": 1, "scale": 1.0, "offset": 0.5}
+    assert HelioObd.compute_soc(f, "41 5B 64") == 100.0  # 100.5 -> 100
+    assert HelioObd.compute_soc({**f, "offset": -1.0}, "41 5B 00") == 0.0  # -1 -> 0
+    assert HelioObd.compute_soc(f, "7F 01 12") is None
+
+
+def test_broken_probes_answer_never_takes_the_adapter_offline():
+    for body in (b"not json", b'[{"name": "obd_015b", "last_answer": "41 5B A3", "last_time": Infinity}]'):
+        def handler(request, body=body):
+            if request.url.path == "/api/probes":
+                return httpx.Response(200, content=body)
+            return httpx.Response(200, json=NO_FORMULA)
+
+        d = HelioObd({"id": "car", "kind": "helio_obd", "host": "10.0.0.31"}, transport=httpx.MockTransport(handler))
+        v = asyncio.run(d.poll())
+        assert v["car_awake"] is True  # state still read
+        if b"Infinity" in body:
+            assert v["soc"] == 63.9 and v["soc_time"] is None
+        else:
+            assert v["soc"] is None
+
+
+def test_out_of_range_adapter_value_falls_back_to_the_estimate():
+    def handler(request):
+        if request.url.path == "/api/probes":
+            return httpx.Response(200, json=PROBES)
+        return httpx.Response(200, json={**STATE, "soc": {"value": 140}})
+
+    v = asyncio.run(_driver(handler).poll())
+    assert v["soc"] == 63.9 and v["soc_estimated"] is True

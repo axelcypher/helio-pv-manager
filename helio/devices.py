@@ -43,6 +43,7 @@ from typing import Any
 
 import asyncio
 import logging
+import math
 import socket
 import struct
 
@@ -502,25 +503,79 @@ class HelioObd(Driver):
         self.writes_allowed = False
         self.conn = None
         self.state = DeviceState(self.id, self.name, self.kind)
-        self.url = f"http://{conf['host']}:{int(conf.get('port') or self.DEFAULT_PORT)}/api/state"
+        base = f"http://{conf['host']}:{int(conf.get('port') or self.DEFAULT_PORT)}/api"
+        self.url = f"{base}/state"
+        self.probes_url = f"{base}/probes"
         self._transport = transport  # tests inject an httpx.MockTransport
         self._task: asyncio.Task | None = None
         self._last_try = float("-inf")
+
+    # Used while the adapter itself has no state-of-charge formula: the standard OBD-II PID 015B
+    # ("hybrid/EV battery pack remaining life", A*100/255) from the adapter's discovery probes.
+    # A formula in the device settings ("soc_formula") replaces it.
+    DEFAULT_FORMULA = {"probe": "obd_015b", "byte_index": 2, "byte_count": 1, "scale": 100 / 255, "offset": 0.0}
+
+    def formula(self) -> dict[str, Any]:
+        f = self.conf.get("soc_formula")
+        return {**self.DEFAULT_FORMULA, **f} if isinstance(f, dict) and f.get("probe") else dict(self.DEFAULT_FORMULA)
+
+    @staticmethod
+    def compute_soc(formula: dict[str, Any], answer: str) -> float | None:
+        """Same rule as the adapter firmware (obdlogic computeSoc): byte(s) of the answer
+        payload times scale plus offset; a negative answer or an implausible result is None."""
+        try:
+            payload = bytes.fromhex(answer or "")
+        except ValueError:
+            return None
+        i, n = int(formula["byte_index"]), int(formula["byte_count"])
+        if not payload or payload[0] == 0x7F or n not in (1, 2) or i < 0 or i + n > len(payload):
+            return None
+        raw = int.from_bytes(payload[i:i + n], "big")
+        v = raw * float(formula["scale"]) + float(formula["offset"])
+        if not -1.0 <= v <= 101.0:  # a wrong byte, not a rounding error
+            return None
+        return round(min(100.0, max(0.0, v)), 1)
+
+    def _estimate(self, probes: Any) -> tuple[float, int | None] | None:
+        f = self.formula()
+        for p in probes if isinstance(probes, list) else []:
+            if isinstance(p, dict) and p.get("name") == f["probe"] and isinstance(p.get("last_answer"), str):
+                v = self.compute_soc(f, p["last_answer"])
+                if v is not None:
+                    t = _num(p.get("last_time"))
+                    return v, int(t) if t is not None and math.isfinite(t) and t > 0 else None
+        return None
 
     async def poll(self) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=self.TIMEOUT_S, transport=self._transport) as client:
             r = await client.get(self.url)
             r.raise_for_status()
             data = r.json()
-        if not isinstance(data, dict):
-            raise RuntimeError("Antwort des Adapters ist kein JSON-Objekt")
-        soc = data.get("soc") if isinstance(data.get("soc"), dict) else {}
-        value = _num(soc.get("value"))
+            if not isinstance(data, dict):
+                raise RuntimeError("Antwort des Adapters ist kein JSON-Objekt")
+            soc = data.get("soc") if isinstance(data.get("soc"), dict) else {}
+            value = _num(soc.get("value"))
+            value = value if value is not None and 0 <= value <= 100 else None
+            soc_time = int(soc["time"]) if _num(soc.get("time")) else None
+            estimated = False
+            if value is None:
+                # no formula on the adapter (or no fitting answer): compute it from the last
+                # discovery answers, read-only like the state request
+                try:
+                    pr = await client.get(self.probes_url)
+                    pr.raise_for_status()
+                    est = self._estimate(pr.json())
+                except (httpx.HTTPError, ValueError, TypeError, OverflowError):
+                    est = None
+                if est is not None:
+                    value, soc_time = est
+                    estimated = True
         return {
-            # percent, None until the adapter knows the state-of-charge formula
-            "soc": value if value is not None and 0 <= value <= 100 else None,
+            # percent; from the adapter's own formula, else estimated by Helio (soc_estimated)
+            "soc": value,
             # unix time of that measurement (adapter clock, NTP), None if never measured
-            "soc_time": int(soc["time"]) if _num(soc.get("time")) else None,
+            "soc_time": soc_time,
+            "soc_estimated": estimated,
             "soc_error": str(soc.get("error") or ""),
             "car_awake": bool(data.get("car_awake")),
             "board_volts": _num(data.get("volts")),

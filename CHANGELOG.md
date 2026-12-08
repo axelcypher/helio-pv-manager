@@ -8,6 +8,11 @@ Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images 
 
 ### Hinzugefügt
 
+- **Auto-Akkustand ohne Formel im Adapter:** Liefert helio-obd selbst noch keinen Wert, rechnet
+  Helio ihn aus den letzten Antworten der Suchanfragen (`/api/probes`, nur lesend), Standard
+  OBD-PID 015B, eigene Formel je Adapter in den Geräte-Einstellungen; angezeigt mit „ca.“. Mit nur
+  einem Auto steht dessen letzter Wert auch ohne Ladung am Auto („Stand …“).
+
 - **Auto-Akkustand auf der Startseite:** In der Grafik *Jetzt* (Symbol- und Hausansicht) ist der
   Akkustand des ladenden Autos (OBD-Adapter helio-obd) der große Wert am Auto, wie bei der
   Hausbatterie; darunter die Ladeleistung, „–“ solange unklar ist, welches Auto lädt. Die

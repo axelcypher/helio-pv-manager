@@ -10,10 +10,18 @@ export function cars(live) {
   return live?.vehicle ? [live.vehicle] : []
 }
 
+/**
+ * The state of charge as text: "64 %", or "ca. 64 %" when Helio estimated it from the adapter's
+ * raw answers (no formula on the adapter yet, see HelioObd in helio/devices.py).
+ */
+export function socText(c) {
+  return `${c.soc_estimated ? 'ca. ' : ''}${num(c.soc)} %`
+}
+
 /** When the value was measured, for tooltips and screen readers. */
 function socTitle(car) {
   if (car.soc == null) return `${car.name}: Akkustand ${car.discovery ? 'wird eingerichtet' : 'noch unbekannt'}`
-  return `${car.name}: Akkustand ${num(car.soc)} %, gemessen ${car.soc_time ? ago(car.soc_time) : 'zu unbekannter Zeit'}`
+  return `${car.name}: Akkustand ${socText(car)}, gemessen ${car.soc_time ? ago(car.soc_time) : 'zu unbekannter Zeit'}`
 }
 
 /**
@@ -23,7 +31,9 @@ function socTitle(car) {
  */
 export function carBattery(live) {
   const all = cars(live)
-  const current = all.find((c) => c.at_wallbox) || null
+  // with a single car its last value stands at the car even while it is not charging (with
+  // its age); with several cars only the charging one, so no value is taken for another car
+  const current = all.find((c) => c.at_wallbox) || (all.length === 1 && all[0].soc != null ? all[0] : null)
   const others = all.filter((c) => c !== current && c.soc != null)
   return { current, others, titles: [...(current ? [current] : []), ...others].map(socTitle) }
 }
@@ -43,8 +53,8 @@ export function carNode(live, car, verbFirst, narrow = false) {
   const c = car.current
   const name = c ? String(c.name || 'Auto') : 'Auto'
   // the age of the value right at the car, like the battery's status line
-  const age = c?.soc != null ? measured(c) : null
-  return { value: c?.soc != null ? `${num(c.soc)} %` : '–', status, name, age, shortName: name.split(/\s+/)[0] || name }
+  const age = c?.soc != null ? (c.at_wallbox ? measured(c) : `Stand ${stand(c.soc_time)}`) : null
+  return { value: c?.soc != null ? socText(c) : '–', status, name, age, shortName: name.split(/\s+/)[0] || name }
 }
 
 const FRESH_S = 300
@@ -80,13 +90,13 @@ export function carNotes(live, car) {
   const c = car.current
   if (c) {
     const name = String(c.name || 'Auto')
-    out.push({ text: c.soc != null ? `${name} an der Wallbox · ${num(c.soc)} % · ${measured(c)}` : `${name} an der Wallbox · Akkustand ${c.discovery ? 'wird noch eingerichtet' : 'noch unbekannt'}` })
+    out.push({ text: !c.at_wallbox ? `${name} · ${socText(c)} · Stand ${stand(c.soc_time)}` : c.soc != null ? `${name} an der Wallbox · ${socText(c)} · ${measured(c)}` : `${name} an der Wallbox · Akkustand ${c.discovery ? 'wird noch eingerichtet' : 'noch unbekannt'}` })
   } else if ((live?.ev_w || 0) > 15 && cars(live).length) {
     const awake = cars(live).filter((v) => v.online && v.car_awake && Date.now() / 1000 - (v.last_ok || 0) < AWAKE_S)
     out.push({ text: awake.length > 1 ? 'Welches Auto lädt, ist nicht eindeutig.' : 'Akkustand des Autos an der Wallbox unbekannt.' })
   }
   for (const o of car.others) {
-    out.push({ text: `${String(o.name || 'Auto')} · ${num(o.soc)} % · Stand ${stand(o.soc_time)}`, older: true })
+    out.push({ text: `${String(o.name || 'Auto')} · ${socText(o)} · Stand ${stand(o.soc_time)}`, older: true })
   }
   return out
 }
