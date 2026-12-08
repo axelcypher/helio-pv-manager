@@ -304,7 +304,7 @@ function Devices({ devices, meta, live, save }) {
               <details class="expert">
               <summary>Verbindung und Rechte (für Fachleute)</summary>
               <div class="form-grid">
-                <Field label={speedwire ? 'Absender (optional)' : 'IP-Adresse / Host'}><input value={d.host} placeholder="192.0.2.x" onInput={(e) => upd(i, { host: e.currentTarget.value.trim() })} /></Field>
+                <Field label={speedwire ? 'Absender (optional)' : 'IP-Adresse / Host'}><input value={d.host} placeholder="z. B. 192.0.2.10" onInput={(e) => upd(i, { host: e.currentTarget.value.trim() })} /></Field>
                 <Field label={speedwire ? 'UDP-Port' : sleepy ? 'HTTP-Port' : 'Port'}><input type="number" value={d.port} onInput={(e) => upd(i, { port: int(e.currentTarget.value) })} /></Field>
                 {modbus && <Field label="Unit-ID"><input type="number" value={d.unit} onInput={(e) => upd(i, { unit: int(e.currentTarget.value) })} /></Field>}
                 {modbus && (

@@ -270,7 +270,7 @@ def test_hold_from_other_device_is_not_released_on_this_one():
         db.execute("INSERT INTO meta (key, value) VALUES ('storage_hold', '127.0.0.1:1504/3')")
         conf = {**CONF, "storage_control": True}
         ctl = ChargeController(lambda: conf, db=db)
-        ctl.wallbox, ctl.storage = FakeWallbox(), FakeStorage(host="192.0.2.12")
+        ctl.wallbox, ctl.storage = FakeWallbox(), FakeStorage(host="192.0.2.17")
         await ctl.tick(_storage_snap(ev_w=0), now=1)
         assert ctl.storage.conn.writes == [] and not ctl.state.storage_hold
 

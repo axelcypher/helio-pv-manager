@@ -1,6 +1,6 @@
 # Helio
 
-Dashboard und Ladesteuerung für die PV-Anlage: zeigt alles, was bisher das
+Dashboard und Ladesteuerung für eine PV-Anlage mit SMA-Wechselrichtern: zeigt alles, was bisher das
 SMA Sunny Portal gezeigt hat (Live-Energiefluss, Tages-, Monats-, Jahres- und Gesamtwerte, je
 Wechselrichter, Batterie, Autarkie- und Eigenverbrauchsquote, Euro-Auswertung, Ereignisse), nur
 lokal und ohne Cloud. Daten kommen per **Modbus TCP direkt von den Geräten**; die ABB-Wallbox wird
@@ -8,13 +8,19 @@ nach PV-Überschuss gesteuert und lädt ohne die App weiter wie bisher.
 
 ## Geräte
 
-| Gerät | Adresse (der Anlage) | Register |
+Die Adressen trägt jede Installation unter *Einstellungen → Geräte* ein; der Code enthält keine.
+Die Standardliste einer neuen Installation hat je einen ausgeschalteten Eintrag für Wechselrichter,
+Wallbox und Auto, ohne Adresse.
+
+| Gerät | Verbindung | Register |
 | --- | --- | --- |
-| SMA Sunny Boy 3.0 | 192.0.2.10:502, Unit 3, FC 4 | 30775 AC-Leistung, 30529 Gesamtertrag, 30535 Tagesertrag, DC A/B, Zustand 30201, **30865/30867 Netzbezug/-einspeisung** und 30581/30583 Zähler (vom Sunny Home Manager 2.0) |
-| SMA Sunny Boy 4.0 | 192.0.2.11:502, Unit 3, FC 4 | wie oben (zweite Quelle für die Netzwerte) |
-| SMA Sunny Tripower 8.0 SE (Hybrid) + Batterie | 192.0.2.12:502, Unit 3, FC 4 | PV = 30773 + 30961 (DC A/B), 30775 AC-Leistung inkl. Batterie, 30845 SoC, 31393/31395 Lade-/Entladeleistung, 30955 Batteriestatus, Netzwerte wie oben; 31397/31401 fehlen (Batterie-Energie wird integriert) |
-| ABB Terra AC 11 | Adresse unbekannt (192.0.2.90:8080 ist die Batterie, nicht die Wallbox; die App fragt diese Adresse nie ab) | 4006h–401Eh lesen, 4100h Stromgrenze, 4105h Sitzung, 4106h/4020h Timeout (ABB *Terra AC Modbus Communication* v1.7); ab Firmware 1.8 (Dokument v1.9+) zusätzlich 4004h Firmware und 4109h/4024h Rückfallgrenze; am Gateway bisher Exception 02, daher deaktiviert und „nicht verifiziert“ |
-| Auto-Akkustand: Adapter **helio-obd** (ESP32 am OBD-Port des Auto) | im WLAN in der Anlage, HTTP Port 8080 (Adresse unter *Einstellungen → Geräte*) | kein Modbus: `GET /api/state` (JSON), nur lesend; siehe [Auto-Akkustand](#auto-akkustand-helio-obd) |
+| SMA Sunny Boy (z. B. 3.0, 4.0) | Modbus TCP 502, Unit 3, FC 4 | 30775 AC-Leistung, 30529 Gesamtertrag, 30535 Tagesertrag, DC A/B, Zustand 30201, **30865/30867 Netzbezug/-einspeisung** und 30581/30583 Zähler (vom Sunny Home Manager 2.0) |
+| SMA Sunny Tripower Smart Energy (Hybrid) mit Batterie | Modbus TCP 502, Unit 3, FC 4 | PV = 30773 + 30961 (DC A/B), 30775 AC-Leistung inkl. Batterie, 30845 SoC, 31393/31395 Lade-/Entladeleistung, 30955 Batteriestatus, Netzwerte wie oben; 31397/31401 fehlen (Batterie-Energie wird integriert) |
+| ABB Terra AC | Modbus RTU über ein RS485-Gateway (TCP) oder Modbus TCP | 4006h–401Eh lesen, 4100h Stromgrenze, 4105h Sitzung, 4106h/4020h Timeout (ABB *Terra AC Modbus Communication* v1.7); ab Firmware 1.8 (Dokument v1.9+) zusätzlich 4004h Firmware und 4109h/4024h Rückfallgrenze |
+| Auto-Akkustand: Adapter **helio-obd** (ESP32 am OBD-Port) | HTTP Port 8080 | kein Modbus: `GET /api/state` (JSON), nur lesend; siehe [Auto-Akkustand](#auto-akkustand-helio-obd) |
+
+Adressen, die Helio nie abfragen darf (etwa die eigene Weboberfläche einer Batterie auf einem
+Port, den ein Gerätetyp sonst probiert), stehen in `HELIO_BLOCKED_HOSTS`.
 
 Der Sunny Home Manager 2.0 spricht selbst kein Modbus; seine Messwerte kommen über die
 Wechselrichter. Hausverbrauch = AC aller Wechselrichter (beim Hybrid inkl. Batterie) + Bezug − Einspeisung.
@@ -108,7 +114,7 @@ Helio bindet ihn als Gerätetyp `helio_obd` an (`helio/devices.py`, Klasse `Heli
   hinzu. Im Simulator gibt es ihn nicht.
 - **Netz:** Helio fragt den Adapter ab, der Adapter verbindet sich nie zu Helio. Nötig ist nur
   der Weg Helio → Adapter auf TCP 8080, also dieselbe VPN-Freigabe wie für die Modbus-Gateways.
-  Feste IP per DHCP-Reservierung (MAC `02:00:00:00:00:01`); `helio-obd.local` (mDNS) löst im
+  Feste IP per DHCP-Reservierung; `helio-obd.local` (mDNS) löst im
   Container meist nicht auf.
 
 ## Simulator
@@ -177,6 +183,7 @@ Aufschlag und MwSt.; ein fester Preis und die Einspeisevergütung lassen sich ei
 | `HELIO_REQUIRE_MIGRATION` | Postgres: kein Leader vor der geprüften Migration (`meta.migrated`) | `false` |
 | `HELIO_FENCE_SYNC_STANDBY` | Postgres: Gerätezugriffe nur mit synchronem Standby | `false` |
 | `POD_NAME` | Name der Instanz in Logs und `leader_lease` | Hostname |
+| `HELIO_BLOCKED_HOSTS` | Adressen, die Helio nie abfragt (kommagetrennt) | leer |
 | `HELIO_SIMULATION` | Simulationsmodus | `false` |
 | `HELIO_SIMULATOR_HOST` | Host des Simulators | `127.0.0.1` |
 | `HELIO_SIM_SEED_DAYS` | simulierte Historie für leere DB | `0` |
@@ -214,7 +221,8 @@ API-Dokumentation: `/api/docs`.
 ## Betrieb
 
 Image `ghcr.io/axelcypher/helio:sha-<commit>` (CI: `.github/workflows/container-image.yml`).
-Den Image-Tag erhöht das Deployment-Repository der jeweiligen Installation.
+Betrieb als einzelner Container (SQLite) oder in Kubernetes mit Postgres und mehreren Replikas
+(siehe unten). Den Image-Tag erhöht das Deployment-Repository der jeweiligen Installation.
 
 ## Mehrere Instanzen (Kubernetes)
 

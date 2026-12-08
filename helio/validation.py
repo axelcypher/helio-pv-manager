@@ -95,7 +95,7 @@ def check_devices(devices: Any) -> None:
             raise Invalid(f"{dev['id']}: ungültige Adresse")
         from .settings import blocked_host
         if blocked_host(host):
-            raise Invalid(f"{dev['id']}: {host} ist die Batterie (Batterie) und darf nicht abgefragt werden")
+            raise Invalid(f"{dev['id']}: {host} ist gesperrt (HELIO_BLOCKED_HOSTS) und darf nicht abgefragt werden")
         for key, lo, hi in (("port", 1, 65535), ("unit", 0, 247)):
             if key in dev and (not isinstance(dev[key], int) or isinstance(dev[key], bool) or not lo <= dev[key] <= hi):
                 raise Invalid(f"{dev['id']}: {key} {lo} bis {hi}")
@@ -205,7 +205,12 @@ def check_setting(key: str, value: Any, defaults: dict[str, Any], device_ids: se
     if key == "flow":
         check_flow(value)
         return
-    check_shape(value, defaults[key], key)
+    shape = defaults[key]
+    if key == "site" and isinstance(value, dict):
+        # the location may stay empty (no forecast, no expected yield): numbers or null
+        shape = {**shape, "lat": 0.0, "lon": 0.0}
+        value = {k: v for k, v in value.items() if not (k in ("lat", "lon") and v is None)}
+    check_shape(value, shape, key)
     if key == "tariff":
         merged = {**defaults["tariff"], **value}
         if merged["import_mode"] not in ("dynamic", "fixed"):

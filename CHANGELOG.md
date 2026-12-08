@@ -6,6 +6,13 @@ Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images 
 
 ## 2026-12-08
 
+### Geändert
+
+- **Keine Standortdaten mehr im Code:** Standardwerte sind neutral (Anlagenname leer, kein
+  Standort, ein Gebäude „Haus“, Geräteliste ohne Adressen). Gesperrte Adressen kommen aus
+  `HELIO_BLOCKED_HOSTS`, der Standard-Absender ist `helio@localhost`. Gespeicherte Einstellungen
+  bleiben unverändert. Testdaten anonymisiert.
+
 ### Hinzugefügt
 
 - **Auto-Akkustand ohne Formel im Adapter:** Liefert helio-obd selbst noch keinen Wert, rechnet

@@ -1,4 +1,4 @@
-"""A small physical model of the site: two PV inverters, a battery, the house and
+"""A small physical model of a PV site: two PV inverters, a battery, the house and
 an electric car on the wallbox. Weather and household load are deterministic functions of
 time (seeded per day), so the live simulator and seeded history tell the same story."""
 
@@ -175,7 +175,7 @@ class Wallbox:
 
 @dataclass
 class Battery:
-    capacity_wh: float = 10000.0  # Batterie
+    capacity_wh: float = 10000.0  # a typical home battery
     soc: float = 45.0
     max_w: float = 5000.0
     min_soc: float = 5.0

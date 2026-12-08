@@ -180,7 +180,7 @@ class Simulator:
         p = now["stp80"]
         ac = p + now["discharge"] - now["charge"]
         b.put(30201, u32(307))
-        b.put(30005, u32(3000000003 % 4_000_000_000))
+        b.put(30005, u32(3000000003))
         b.put(30529, u32(site.totals["stp80"]))
         b.put(30535, u32(site.day_yield["stp80"]))
         if p > 0:
@@ -246,8 +246,8 @@ def crc16(data: bytes) -> bytes:
 
 
 class ModbusRtuOverTcpSimServer(ModbusTcpSimServer):
-    """RTU frames (unit, PDU, CRC) over a TCP socket, like the RS485 gateway at the
-    wallbox (port 8080 at the site)."""
+    """RTU frames (unit, PDU, CRC) over a TCP socket, like an RS485 gateway at the
+    wallbox (often port 8080)."""
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:

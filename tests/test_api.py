@@ -130,7 +130,7 @@ def test_simulated_device_list_is_kept_apart(tmp_path):
     real = Config(data_dir=str(tmp_path), simulation=False, fetch_prices=False)
     with TestClient(create_app(real, start_engine=False), headers={"X-Helio": "1"}) as c:
         devs = c.get("/api/settings").json()["settings"]["devices"]
-        assert devs[0]["host"] == "192.0.2.10" and devs[0]["name"] == "Sunny Boy 3.0"
+        assert devs[0]["host"] == "" and devs[0]["name"] == "Wechselrichter"  # neutral default list
 
 
 def test_validation_rejects_implausible_values(tmp_path):
@@ -183,7 +183,8 @@ def test_legacy_database_is_moved(tmp_path, monkeypatch):
     assert (tmp_path / "helio.db-wal").exists() and not (tmp_path / "sonnenwerk.db").exists()
 
 
-def test_battery_host_is_never_polled(tmp_path):
+def test_battery_host_is_never_polled(tmp_path, monkeypatch):
+    monkeypatch.setenv("HELIO_BLOCKED_HOSTS", "192.0.2.50, 192.0.2.90")
     from helio.devices import make_driver
     from helio.settings import Settings
     from helio.validation import Invalid, check_devices
@@ -204,11 +205,11 @@ OIDC = dict(auth_mode="oidc", oidc_client_id="x", secret_key="k" * 32, oidc_disc
 
 
 def test_login_only_on_public_host(tmp_path):
-    with make(tmp_path, auth_open_hosts=frozenset({"helio.lan"}), **OIDC) as c:
-        lan = {"host": "helio.lan"}
+    with make(tmp_path, auth_open_hosts=frozenset({"helio.lan.example"}), **OIDC) as c:
+        lan = {"host": "helio.lan.example"}
         assert c.get("/api/live", headers=lan).status_code == 200
         assert c.get("/api/me", headers=lan).json()["auth"] == "none"
-        assert c.get("/api/live", headers={"host": "helio.lan:443"}).status_code == 200
+        assert c.get("/api/live", headers={"host": "Helio.Lan.Example:443"}).status_code == 200
         pub = {"host": "helio.example.org"}
         for path in ("/api/live", "/api/settings", "/api/history/day", "/api/live/stream", "/api/history/export?period=day"):
             assert c.get(path, headers=pub).status_code == 401, path
@@ -217,18 +218,18 @@ def test_login_only_on_public_host(tmp_path):
         r = c.get("/", headers=pub, follow_redirects=False)
         assert r.status_code in (302, 307) and "/auth/login" in r.headers["location"]
         # anything that is not an explicitly open name needs a login (deny by default)
-        for host in ("helio.lan.evil.net", "203.0.113.25", "", "helio.lan@evil"):
+        for host in ("helio.lan.example.evil.net", "203.0.113.25", "", "helio.lan.example@evil"):
             assert c.get("/api/live", headers={"host": host}).status_code == 401, host
 
 
 def test_public_marker_and_hardening(tmp_path):
-    with make(tmp_path, auth_open_hosts=frozenset({"helio.lan"}), **OIDC) as c:
+    with make(tmp_path, auth_open_hosts=frozenset({"helio.lan.example"}), **OIDC) as c:
         # the public router's marker wins over a forged LAN Host
-        forged = {"host": "helio.lan", "x-helio-public": "1"}
+        forged = {"host": "helio.lan.example", "x-helio-public": "1"}
         assert c.get("/api/live", headers=forged).status_code == 401
         pub = {"host": "helio.example.org"}
         assert c.get("/health", headers=pub).json().keys() == {"status"}
-        assert "version" in c.get("/health", headers={"host": "helio.lan"}).json()
+        assert "version" in c.get("/health", headers={"host": "helio.lan.example"}).json()
         for path in ("/healthz", "/iconx", "/auth/x"):
             assert c.get(path, headers=pub, follow_redirects=False).status_code in (302, 307), path
         # GET only reaches the web app (index.html), it signs nobody out
@@ -248,8 +249,8 @@ def test_session_needs_sub_and_fresh_sign_in():
 
 
 def test_marker_header_empty_value_and_logout_origin(tmp_path):
-    with make(tmp_path, auth_open_hosts=frozenset({"helio.lan"}), **OIDC) as c:
-        assert c.get("/api/live", headers={"host": "helio.lan", "x-helio-public": ""}).status_code == 401
+    with make(tmp_path, auth_open_hosts=frozenset({"helio.lan.example"}), **OIDC) as c:
+        assert c.get("/api/live", headers={"host": "helio.lan.example", "x-helio-public": ""}).status_code == 401
         pub = {"host": "helio.example.org"}
         assert c.post("/auth/logout", headers={**pub, "origin": "https://evil.example.org"}).status_code == 403
         assert c.post("/auth/logout", headers={**pub, "origin": "https://helio.example.org"}, follow_redirects=False).status_code == 303

@@ -1,7 +1,7 @@
 """Device drivers: SMA Sunny Boy, SMA Sunny Tripower Smart Energy (hybrid), SMA Sunny Boy
 Storage (with grid values), ABB Terra AC, and the vehicle adapter helio-obd (HTTP, read-only).
 
-SMA registers from the SMA Modbus documentation (unit ID 3; the Sunny Boys at the site
+SMA registers from the SMA Modbus documentation (unit ID 3; the Sunny Boys tested
 answer FC 4, input registers, which is the default here; FC 3 reads the same values):
   30201 U32 Zustand (35 Fehler, 303 Aus, 307 Ok, 455 Warnung)
   30529 U32 Gesamtertrag Wh        30535 U32 Tagesertrag Wh
@@ -10,7 +10,7 @@ answer FC 4, input registers, which is the default here; FC 3 reads the same val
   30783 U32 Netzspannung L1 0.01 V  30803 U32 Netzfrequenz 0.01 Hz
   30953 S32 Innentemperatur 0.1 °C
   30865/30867 S32 Netzbezug/Einspeisung W, 30581/30583 U32 Zähler Wh (vom Sunny Home
-  Manager, auf der Anlage von beiden Sunny Boys gemeldet; Option `grid_meter`)
+  Manager, von den Sunny Boys weitergemeldet; Option `grid_meter`)
 Storage:
   30845 U32 Ladezustand %           30849 S32 Batterietemperatur 0.1 °C
   30851 U32 Batteriespannung 0.01 V 30843 S32 Batteriestrom mA
@@ -157,8 +157,8 @@ class Driver:
 
 class SmaDriver(Driver):
     async def _grid(self) -> dict[str, Any]:
-        """Grid values of the Sunny Home Manager, which the Sunny Boys at the site relay
-        (verified 28.11.: both inverters report the same values)."""
+        """Grid values of the Sunny Home Manager, which the Sunny Boys relay
+        (verified on real devices: both inverters report the same values)."""
         g = self._get
         imp, exp = await g(30865, "S32"), await g(30867, "S32")
         if imp is None and exp is None:
@@ -231,8 +231,8 @@ class SmaStorage(SmaDriver):
 
 
 class SmaHybrid(SmaStorage):
-    """Sunny Tripower Smart Energy: PV inputs and a battery in one inverter (
-    STP 8.0 SE at .12 with a battery). Generation is
+    """Sunny Tripower Smart Energy: PV inputs and a battery in one inverter (verified
+    read-only on an STP 8.0 SE with a battery). Generation is
     the DC power of both PV inputs; the AC power 30775 includes the battery and is used
     for the house balance."""
 
@@ -264,8 +264,8 @@ class SmaHybrid(SmaStorage):
 
 
 class AbbTerraAC(Driver):
-    """Register map "abb_v1.7" (ABB Terra AC Modbus communication v1.7). The gateway at
-    der Anlage answers on another map (Exception 02 at 4000h); a further map is added here as
+    """Register map "abb_v1.7" (ABB Terra AC Modbus communication v1.7). A gateway that
+    answers on another map (Exception 02 at 4000h); a further map is added here as
     a new value of `register_map` once the model is known, and until then the driver reports
     the device as not readable instead of guessing."""
 

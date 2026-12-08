@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import threading
 import time
 import uuid
@@ -20,40 +21,40 @@ SECRET_PATHS = (("notifications", "telegram", "token"), ("notifications", "disco
 MASK = "••••••"
 
 
-# Hosts the app must never poll or write: 192.0.2.90:8080 is the battery's own
-# interface at the site (it was first taken for the wallbox gateway).
-BLOCKED_HOSTS = frozenset({"192.0.2.90"})
+def blocked_hosts() -> frozenset[str]:
+    """Hosts the app must never poll or write, from HELIO_BLOCKED_HOSTS (comma-separated),
+    e.g. a battery's own web interface on a port a device kind would otherwise try."""
+    return frozenset(h.strip() for h in os.environ.get("HELIO_BLOCKED_HOSTS", "").split(",") if h.strip())
 
 
 def blocked_host(host: Any) -> bool:
-    return isinstance(host, str) and host.strip() in BLOCKED_HOSTS
+    return isinstance(host, str) and bool(host.strip()) and host.strip() in blocked_hosts()
 
 
-def real_devices() -> list[dict[str, Any]]:
-    # der Anlage, example network
-    # read-only scan on 28.11.: Sunny Boys answer Modbus TCP 502, unit 3, FC 4.
+def default_devices() -> list[dict[str, Any]]:
+    """Starting list for a new installation: one entry per kind most sites have, without
+    addresses and switched off; the owner fills in the addresses under Einstellungen → Geräte."""
     return [
-        {"id": "sb30", "name": "Sunny Boy 3.0", "kind": "sma_inverter", "host": "192.0.2.10", "port": 502, "unit": 3, "function": 4, "transport": "tcp", "grid_meter": True, "enabled": True, "allow_writes": False},
-        {"id": "sb40", "name": "Sunny Boy 4.0", "kind": "sma_inverter", "host": "192.0.2.11", "port": 502, "unit": 3, "function": 4, "transport": "tcp", "grid_meter": True, "enabled": True, "allow_writes": False},
-        # hybrid inverter with PV inputs and a battery, verified
-        # hybrid inverter with PV inputs and a battery
-        {"id": "stp80", "name": "Sunny Tripower 8.0 SE", "kind": "sma_hybrid", "host": "192.0.2.12", "port": 502, "unit": 3, "function": 4, "transport": "tcp", "grid_meter": True, "enabled": True, "allow_writes": False},
-        # Sunny Home Manager 2.0: no Modbus, Speedwire only. Not needed while the Sunny
-        # Boys relay its values; kept as an alternative source
-        {"id": "shm", "name": "Sunny Home Manager 2.0", "kind": "sma_energy_meter", "host": "192.0.2.14", "port": 9522, "serial": "", "multicast": True, "enabled": False, "allow_writes": False},
-        # address unknown: 192.0.2.90:8080 turned out to be the battery, not the
-        # wallbox (28.11.2026); stays off until the wallbox and its register map are found
-        {"id": "wallbox", "name": "ABB Terra AC 11", "kind": "abb_terra_ac", "host": "", "port": 8080, "unit": 1, "function": 3, "transport": "rtu_over_tcp", "register_map": "abb_v1.7", "enabled": False, "allow_writes": False},
+        {"id": "inverter", "name": "Wechselrichter", "kind": "sma_inverter", "host": "", "port": 502, "unit": 3, "function": 4, "transport": "tcp", "grid_meter": True, "enabled": False, "allow_writes": False},
+        {"id": "wallbox", "name": "Wallbox", "kind": "abb_terra_ac", "host": "", "port": 8080, "unit": 1, "function": 3, "transport": "rtu_over_tcp", "register_map": "abb_v1.7", "enabled": False, "allow_writes": False},
         # vehicle adapter helio-obd: state of charge over HTTP, read-only
         {"id": "car", "name": "Auto", "kind": "helio_obd", "host": "", "port": 8080, "enabled": False, "allow_writes": False},
     ]
 
 
 def simulated_devices(host: str, base_port: int = 1502) -> list[dict[str, Any]]:
-    # the simulator has no Speedwire meter and no vehicle adapter
-    devices = [d for d in real_devices() if d["kind"] not in ("sma_energy_meter", "helio_obd")]
+    """The devices of the built-in simulator (helio/simulator), in the order of its ports:
+    two PV inverters, a hybrid inverter with battery and the wallbox (RTU over TCP)."""
+    devices = [
+        {"id": "sb30", "name": "Sunny Boy 3.0", "kind": "sma_inverter", "grid_meter": True},
+        {"id": "sb40", "name": "Sunny Boy 4.0", "kind": "sma_inverter", "grid_meter": True},
+        {"id": "stp80", "name": "Sunny Tripower 8.0 SE", "kind": "sma_hybrid", "grid_meter": True},
+        {"id": "wallbox", "name": "ABB Terra AC 11", "kind": "abb_terra_ac", "unit": 1, "function": 3, "transport": "rtu_over_tcp", "register_map": "abb_v1.7"},
+    ]
     for i, dev in enumerate(devices):
-        # the simulated wallbox speaks RTU over TCP like the real gateway
+        dev.setdefault("unit", 3)
+        dev.setdefault("function", 4)
+        dev.setdefault("transport", "tcp")
         dev.update(host=host, port=base_port + i, enabled=True, allow_writes=True)
     return devices
 
@@ -61,9 +62,9 @@ def simulated_devices(host: str, base_port: int = 1502) -> list[dict[str, Any]]:
 def defaults(config: Config) -> dict[str, Any]:
     return {
         # co2: g CO2 per kWh grid electricity avoided by own generation (UBA, German mix 2023)
-        # example plant
-        # lat/lon: postcode precision is enough for weather and expected yield (PVGIS, Open-Meteo)
-        "site": {"name": "der Anlage", "pv_kwp": 10.0, "battery_kwh": 10.0, "commissioned": "", "co2_g_per_kwh": 380, "lat": 52.0, "lon": 10.0},
+        # lat/lon: postcode precision is enough for weather and expected yield (PVGIS, Open-Meteo);
+        # empty = no forecast and no expected yield until the owner sets the location
+        "site": {"name": "", "pv_kwp": 10.0, "battery_kwh": 0.0, "commissioned": "", "co2_g_per_kwh": 380, "lat": None, "lon": None},
         # named roof areas, each a list of PV inputs ("<device>:A" / "<device>:B"); empty =
         # one area per input until the owner groups them (the app suggests the orientation)
         "roofs": [],
@@ -75,7 +76,7 @@ def defaults(config: Config) -> dict[str, Any]:
                 {"id": "haus", "name": "Haus", "tile": "modul"},
             ],
         },
-        "devices": simulated_devices(config.simulator_host, config.simulator_port) if config.simulation else real_devices(),
+        "devices": simulated_devices(config.simulator_host, config.simulator_port) if config.simulation else default_devices(),
         # grid import/export: first device with grid values, in this order: inverters with
         # grid_meter (relayed SHM values), sma_energy_meter (Speedwire), storage inverter
         "grid": {"source": "auto"},
@@ -249,7 +250,7 @@ class Settings:
                 merged[key] = _merge(default, value) if key in stored else copy.deepcopy(default)
             for dev in merged.get("devices") or []:
                 if blocked_host(dev.get("host")):
-                    # a saved entry from before 28.11.2026 pointed the wallbox at the battery
+                    # a saved entry may point at a host that is blocked now
                     dev.update(host="", enabled=False, allow_writes=False)
             self._cache = merged
         return copy.deepcopy(self._cache)

@@ -56,7 +56,7 @@ function App() {
   useEffect(() => { api('/api/me').then(setMe).catch(() => {}) }, [])
   useEffect(() => { api('/api/settings').then((s) => setSite(s.settings?.site || null)).catch(() => {}) }, [])
   const page = ROUTES.find((r) => r.path === route.path) || ROUTES[0]
-  const siteName = site?.name || 'der Anlage'
+  const siteName = site?.name || 'Helio'
   const props = { live, params: route.params, site }
   const title = page.path === 'uebersicht' ? 'Übersicht' : page.label
   useEffect(() => { document.title = `${page.label} · Helio` }, [page.path])

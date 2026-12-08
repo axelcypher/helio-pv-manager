@@ -14,7 +14,7 @@ from helio.timeutil import day_bounds
 from helio.validation import Invalid, check_roofs, check_setting
 
 TZ = ZoneInfo("Europe/Berlin")
-SITE = {"pv_kwp": 10.0, "battery_kwh": 10.0, "lat": 52.0, "lon": 10.0}
+SITE = {"pv_kwp": 10.0, "battery_kwh": 10.0, "lat": 50.0, "lon": 8.0}
 ROOFS = [
     {"id": "sued", "name": "Süd", "inputs": ["a:A"], "kwp": 6.0, "orientation": "Süd", "tilt": 35},
     {"id": "ost", "name": "Ost", "inputs": ["a:B"], "kwp": 4.0, "orientation": "Nordost"},

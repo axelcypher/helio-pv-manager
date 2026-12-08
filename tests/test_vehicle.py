@@ -9,7 +9,7 @@ from helio.config import Config
 from helio.db import Database
 from helio.devices import HelioObd, make_driver
 from helio.engine import Engine
-from helio.settings import Settings, real_devices, simulated_devices
+from helio.settings import Settings, default_devices, simulated_devices
 
 STATE = {
     "fw": "0.1.2", "volts": 13.8, "car_awake": True,
@@ -19,7 +19,7 @@ STATE = {
 
 
 def _driver(handler):
-    conf = {"id": "car", "name": "car1", "kind": "helio_obd", "host": "10.0.0.31", "port": 8080, "enabled": True}
+    conf = {"id": "car", "name": "Auto", "kind": "helio_obd", "host": "10.0.0.31", "port": 8080, "enabled": True}
     return HelioObd(conf, transport=httpx.MockTransport(handler))
 
 
@@ -92,12 +92,12 @@ def test_update_asks_at_most_every_interval():
 def test_default_port_is_8080():
     d = HelioObd({"id": "car", "kind": "helio_obd", "host": "10.0.0.31", "enabled": True})
     assert d.url == "http://10.0.0.31:8080/api/state"
-    assert next(x for x in real_devices() if x["kind"] == "helio_obd")["port"] == 8080
+    assert next(x for x in default_devices() if x["kind"] == "helio_obd")["port"] == 8080
 
 
 def test_needs_a_host_and_is_not_simulated():
     assert make_driver({"id": "car", "kind": "helio_obd", "host": "", "enabled": True}) is None
-    assert any(d["kind"] == "helio_obd" and not d["enabled"] for d in real_devices())
+    assert any(d["kind"] == "helio_obd" and not d["enabled"] for d in default_devices())
     assert not any(d["kind"] == "helio_obd" for d in simulated_devices("127.0.0.1"))
 
 

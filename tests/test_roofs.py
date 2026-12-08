@@ -117,7 +117,7 @@ def test_roofs_api_roundtrip(tmp_path):
 def test_flow_view_and_buildings_roundtrip(tmp_path):
     with make(tmp_path) as c:
         assert c.get("/api/settings").json()["settings"]["flow"]["view"] == "icons"
-        flow = {"view": "house", "buildings": [{"id": "gh", "name": "Anbau", "tile": "gartenhaus"}, {"id": "hh", "name": "Haupthaus", "tile": "modul"}]}
+        flow = {"view": "house", "buildings": [{"id": "gh", "name": "Anbau", "tile": "gartenhaus"}, {"id": "hh", "name": "Haus", "tile": "modul"}]}
         assert c.put("/api/settings/flow", json=flow).status_code == 200
         assert c.get("/api/settings").json()["settings"]["flow"] == flow
         roofs = [{"id": "w", "name": "West", "inputs": ["sb30:A"], "building": "gh"}]
@@ -154,3 +154,17 @@ def test_gaps_past_day_reports_end_of_recording():
         db.execute("INSERT INTO samples (ts) VALUES (?)", (ts,))
     gaps = st.gaps("2026-11-02")
     assert gaps and gaps[-1][1] == start + 24 * 3600
+
+
+def test_site_location_may_stay_empty():
+    from helio.config import Config
+    from helio.settings import defaults
+    from helio.validation import Invalid, check_setting
+
+    d = defaults(Config(simulation=False))
+    assert d["site"]["lat"] is None and d["site"]["name"] == "" and d["devices"][0]["host"] == ""
+    check_setting("site", {**d["site"]}, d)  # neutral defaults are valid as they are
+    check_setting("site", {**d["site"], "lat": 50.0, "lon": 8.0, "commissioned": "2020-01-31"}, d)
+    for bad in ({"lat": 50.0, "lon": None}, {"lat": True, "lon": 8.0}, {"lat": "50", "lon": 8.0}):
+        with pytest.raises(Invalid):
+            check_setting("site", {**d["site"], **bad}, d)

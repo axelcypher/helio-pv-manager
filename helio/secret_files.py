@@ -8,7 +8,7 @@ holds the value (Docker/Kubernetes secrets, e.g. /run/secrets/secret_key).
   falling back to a built-in default. check_secret_files() does that for a list of names at start.
 - Only that one file is read, never its directory.
 
-
+The common <NAME>_FILE convention for container secrets.
 """
 import os
 from pathlib import Path

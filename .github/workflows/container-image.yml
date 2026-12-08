@@ -84,7 +84,7 @@ jobs:
         run: echo "tag=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
   update-deployment-repository:
-    name: Update image tag im Deployment-Repository
+    name: Update image tag in the deployment repository
     needs: build
     # optional: set HELIO_DEPLOY_REPOSITORY (e.g. owner/gitops),
     # HELIO_DEPLOY_ENV_FILE and the secret HELIO_DEPLOY_TOKEN
