@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks'
 import { power } from '../format'
 import { particles } from './EnergyFlow'
+import { carBattery, carNode } from '../vehicles'
 
 // House view of the energy flow: every building, the battery, the grid and the car sit on
 // their own isometric tile. Each roof area gets its own line into the house; all lines run
@@ -169,7 +170,16 @@ export function HouseFlow({ live, roofs }) {
   const cw = 190 * f * k
   const carTop = houseBottom + 56
   const carY = carTop + plateY('auto', cw)
-  const H = Math.max(carTop + tileH('auto', cw), carY - 6 + 44 + 6, gridTop + tileH('netz', sw) + 70, batTop + tileH('batterie', sw) + 70) + 12
+  // car label right of the car tile: the charging car's battery as the big value, like the
+  // house battery's, with the car's name (helio-obd); other cars are named under the graphic
+  const carX = CX + cw / 2 + 10
+  const room = W - carX - 6
+  const car = carBattery(live)
+  const node = carNode(live, car, true)
+  const carSub = [node ? node.status : ev > 15 ? 'lädt' : live?.wallbox?.plugged ? 'verbunden' : live?.wallbox ? 'kein Auto' : 'nicht eingerichtet', ...(node?.age ? [node.age] : [])].map((l) => fit(l, room))
+  // with an adapter the label sits a little lower, clear of the battery's text on phones
+  const carLabelY = node ? carY + 4 : carY - 6
+  const H = Math.max(carTop + tileH('auto', cw), carLabelY + 44 + (carSub.length - 1) * 16 + 6, gridTop + tileH('netz', sw) + 70, batTop + tileH('batterie', sw) + 70) + 12
 
   // grid and battery end under the hub tile, short of its centre, so they never look joined
   const gx = CX - hw * 0.22, bx = CX + hw * 0.22
@@ -179,7 +189,7 @@ export function HouseFlow({ live, roofs }) {
   const roofText = (a) => { const p = power(a.power_w || 0); return `${fit(shortName(a), slot - p.length * 8 - 8)} ${p}` }
   return (
     <svg viewBox={`0 0 ${W} ${Math.round(H)}`} class="house-flow" role="img"
-      aria-label={`Energiefluss: ${top.map((t) => `${t.name} ${power(t.watts)}`).join(', ')}, Haus ${power(house)}, Netz ${power(Math.max(imp, exp))}, Batterie ${soc != null ? `${Math.round(soc)} %` : '–'}, Auto ${power(ev)}`}>
+      aria-label={`Energiefluss: ${top.map((t) => `${t.name} ${power(t.watts)}`).join(', ')}, Haus ${power(house)}, Netz ${power(Math.max(imp, exp))}, Batterie ${soc != null ? `${Math.round(soc)} %` : '–'}, Auto ${power(ev)}${car.titles.length ? `, ${car.titles.join(', ')}` : ''}`}>
       {pvLines.map((l, i) => <Line key={i} d={l.d} watts={l.watts} color="var(--c-pv)" scale={ps} cap={Math.min(pvLane, minLane) * 0.8} />)}
       <Line d={gridPath} scale={ps} cap={LANE * 0.8} watts={Math.max(imp, exp)} color={imp > exp ? 'var(--c-grid)' : 'var(--c-export)'} />
       <Line d={batPath} scale={ps} cap={LANE * 0.8} watts={Math.max(charge, discharge)} color="var(--c-bat)" />
@@ -203,8 +213,11 @@ export function HouseFlow({ live, roofs }) {
       <Label x={W - 6} anchor="end" y={batTop + tileH('batterie', sw) + 20} name="Batterie" color="var(--c-bat)" value={soc != null ? `${Math.round(soc)} %` : '–'}
         sub={[!batKnown ? 'nicht verfügbar' : charge > 15 ? `lädt ${power(charge)}` : discharge > 15 ? `entlädt ${power(discharge)}` : 'Ruhe']} />
       <Label x={CX + 16} y={houseBottom + 6} name="Haus" color="var(--c-home)" value={power(house)} sub={[live?.load_estimated ? 'geschätzt' : 'ohne Auto']} />
-      <Label x={CX + cw / 2 + 10} y={carY - 6} name="Auto" color="var(--c-ev)"
-        value={ev > 15 ? power(ev) : '–'} sub={[ev > 15 ? 'lädt' : live?.wallbox?.plugged ? 'verbunden' : live?.wallbox ? 'kein Auto' : 'nicht eingerichtet']} />
+      <g>
+        {car.titles.length > 0 && <title>{car.titles.join('\n')}</title>}
+        <Label x={carX} y={carLabelY} name={node ? fit(node.name, room) : 'Auto'} color="var(--c-ev)"
+          value={node ? node.value : ev > 15 ? power(ev) : '–'} sub={carSub} />
+      </g>
     </svg>
   )
 }

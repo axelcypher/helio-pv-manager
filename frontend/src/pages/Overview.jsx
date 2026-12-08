@@ -2,6 +2,7 @@ import { useMemo } from 'preact/hooks'
 import { useApi } from '../api'
 import { EnergyFlow } from '../components/EnergyFlow'
 import { HouseFlow } from '../components/HouseFlow'
+import { carBattery, carNotes } from '../vehicles'
 import { Chart, COLORS, themeVars } from '../components/Chart'
 import { dayOption, estimatedRanges } from '../components/options'
 import { rangeText } from './History'
@@ -36,7 +37,10 @@ export function Overview({ live, site }) {
       <Card title="Jetzt" class="c-12 hero" href="#/verlauf" subtitle={live ? undefined : 'Warte auf Daten …'}>
         <DataGapNotice day={day} />
         <div class="flow-wrap">
-          {roofs?.flow?.view === 'house' ? <HouseFlow live={live} roofs={roofs} /> : <EnergyFlow live={live} />}
+          <div>
+            {roofs?.flow?.view === 'house' ? <HouseFlow live={live} roofs={roofs} /> : <EnergyFlow live={live} />}
+            <CarNotes live={live} />
+          </div>
           <dl class="metric-list">
             <Metric label="Autarkie heute" value={t.autarky_rate != null && t.autarky_rate > 0.99 && t.autarky_rate < 1 && (t.import_wh || 0) > 0 ? 'über 99 %' : pct(t.autarky_rate)} sub="Verbrauch ohne Netzstrom" />
             <Metric label="Eigenverbrauch heute" value={pct(t.self_consumption_rate)} sub="Erzeugung selbst genutzt" />
@@ -297,14 +301,25 @@ function RoofsCard({ data, pvWh }) {
   )
 }
 
+/** The cars' batteries in words under the energy flow (helio-obd): which car charges, the
+ * other cars' last values with their age. Nothing without an adapter. */
+function CarNotes({ live }) {
+  const notes = carNotes(live, carBattery(live))
+  if (!notes.length) return null
+  return <ul class="car-notes">{notes.map((n, i) => <li key={i} class={n.older ? 'older' : undefined}>{n.text}</li>)}</ul>
+}
+
 function WallboxCard({ live }) {
   const wb = live?.wallbox
   const ctl = live?.control
+  // the car at the wallbox and its battery (helio-obd), when Helio can tell which car it is
+  const car = carBattery(live)
   return (
     <Card title="Wallbox" class="c-3" href="#/laden">
       {wb ? (
         <>
           <div class={`state-pill ${wb.charging ? 'charging' : wb.plugged ? 'plugged' : ''}`}>{wb.state_text}</div>
+          {car.current && <div class="muted small car-soc" title={car.titles[0]}>{car.current.name}: {car.current.soc != null ? `Akkustand ${num(car.current.soc)} %` : 'Akkustand noch unbekannt'}</div>}
           <div class="tiles two">
             <Tile label="Leistung" value={power(wb.power_w)} />
             <Tile label="Diese Ladung" value={kwh(wb.session_wh)} />

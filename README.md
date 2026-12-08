@@ -66,7 +66,16 @@ Helio bindet ihn als Gerätetyp `helio_obd` an (`helio/devices.py`, Klasse `Heli
 
 - **Nur Anzeige.** Helio fragt `GET http://<host>:<port>/api/state` ab und schreibt nie etwas an
   den Adapter. Die Ladesteuerung nutzt den Wert nicht; er steht auf *Laden → Wallbox* unter dem
-  Zustand der Wallbox („Akku Auto: 72 % · gemessen vor 2 min“).
+  Zustand der Wallbox („Akku Auto: 72 % · gemessen vor 2 min“) und auf der Startseite
+  in der Grafik *Jetzt*: für das ladende Auto als großer Wert am Auto (Symbolansicht zusätzlich als
+  Ring, Hausansicht mit dem Namen des Autos, „–“ solange unklar); darunter eine Zeile in Worten
+  mit dem Auto an der Wallbox und dem Messzeitpunkt und den anderen Autos mit letztem Wert und
+  Alter („Zweitwagen · 81 % · Stand vor 12 min“, gedämpft); dazu in der Karte *Wallbox*
+  (`frontend/src/vehicles.js`).
+- **Welches Auto lädt (Schätzung):** Die Wallbox lädt und genau ein Adapter antwortet mit wachem
+  Auto (`car_awake`, Antwort höchstens 90 s alt); dieses Auto bekommt `at_wallbox: true`. Antworten zwei wache Autos, schläft
+  der Adapter oder ist das Auto nur eingesteckt (voll, pausiert), ist keines markiert. Lädt ein Auto
+  ohne Adapter, während ein Auto mit Adapter wach in Reichweite steht, liegt die Schätzung falsch.
 - **Der Adapter schläft absichtlich**, solange das Auto ruht (er arbeitet nur, wenn das Auto lädt
   oder eingeschaltet ist). Deshalb:
   - Die Abfrage läuft im Hintergrund, höchstens alle 30 s, mit 4 s Zeitlimit. Ein schlafender
@@ -75,7 +84,9 @@ Helio bindet ihn als Gerätetyp `helio_obd` an (`helio/devices.py`, Klasse `Heli
     Adapters per NTP); die Oberfläche zeigt ihn mit „Stand vor …“.
   - Keine Meldung „nicht erreichbar“/„wieder erreichbar“, und die Startmeldung („Helio gestartet,
     x von y Geräten erreichbar“) zählt ihn nicht mit.
-- **Live-Daten:** `vehicle` im Live-Zustand (`/api/live`, Stream) mit `soc` (%, `null` solange der
+- **Live-Daten:** `vehicles` im Live-Zustand (`/api/live`, Stream), eine Liste mit einem Eintrag je
+  Adapter (`id`, `name`, `at_wallbox` und die Werte unten, leer ohne Adapter); `vehicle` ist der erste
+  davon (für ältere Oberflächen; bis 08.12. war es der letzte) mit `soc` (%, `null` solange der
   Adapter die Formel noch nicht kennt), `soc_time`, `online`, `last_ok`, `car_awake`,
   `board_volts`, `firmware`, `discovery` (Suchmodus des Adapters noch aktiv) und `soc_error`.
   `vehicle` ist `null`, wenn kein Adapter eingerichtet ist.

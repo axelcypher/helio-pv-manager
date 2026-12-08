@@ -133,3 +133,71 @@ def test_snapshot_without_adapter_has_no_vehicle(tmp_path):
     eng.drivers = []
     assert eng._snapshot(1796424742.0)["vehicle"] is None
     json.dumps(eng._snapshot(1796424742.0))  # stays serialisable for the live stream
+
+
+def _car(id_, online=True, awake=True, soc=50.0):
+    d = HelioObd({"id": id_, "name": id_, "kind": "helio_obd", "host": "10.0.0.31", "enabled": True})
+    d.state.values = {"soc": soc, "soc_time": 1796420000, "car_awake": awake}
+    d.state.online = online
+    d.state.last_ok = 1796424740.0 if online else None
+    return d
+
+
+def _wallbox(plugged, charging=None):
+    from helio.devices import AbbTerraAC
+
+    w = AbbTerraAC({"id": "wb", "name": "Wallbox", "kind": "abb_terra_ac", "host": "127.0.0.1", "port": 1, "enabled": True})
+    w.state.online = True
+    charging = plugged if charging is None else charging
+    w.state.values = {"plugged": plugged, "charging": charging, "power_w": 3000.0 if charging else 0.0}
+    return w
+
+
+def test_snapshot_lists_every_car_and_marks_the_one_at_the_wallbox(tmp_path):
+    eng = _engine(tmp_path)
+    eng.drivers = [_car("car1", soc=64.0), _car("zweitwagen", online=False, awake=False, soc=80.0), _wallbox(True)]
+    snap = eng._snapshot(1796424742.0)
+    cars = {v["id"]: v for v in snap["vehicles"]}
+    assert cars["car1"]["at_wallbox"] is True and cars["car1"]["soc"] == 64.0
+    assert cars["zweitwagen"]["at_wallbox"] is False and cars["zweitwagen"]["soc"] == 80.0  # last value kept
+    assert snap["vehicle"]["id"] == "car1"  # first adapter, for older clients
+    json.dumps(snap)
+
+
+def test_no_car_is_marked_when_nothing_is_plugged_in_or_two_cars_are_awake(tmp_path):
+    eng = _engine(tmp_path)
+    eng.drivers = [_car("car1"), _wallbox(False)]
+    assert not any(v["at_wallbox"] for v in eng._snapshot(1796424742.0)["vehicles"])
+    eng.drivers = [_car("car1"), _wallbox(True, charging=False)]  # plugged in, full or paused
+    assert not any(v["at_wallbox"] for v in eng._snapshot(1796424742.0)["vehicles"])
+    eng.drivers = [_car("car1")]  # no wallbox (or not read during a test)
+    assert not any(v["at_wallbox"] for v in eng._snapshot(1796424742.0)["vehicles"])
+    eng.drivers = [_car("car1", awake=False), _wallbox(True)]  # adapter answers, car asleep
+    assert not any(v["at_wallbox"] for v in eng._snapshot(1796424742.0)["vehicles"])
+    eng.drivers = [_car("car1"), _car("zweitwagen"), _wallbox(True)]
+    assert not any(v["at_wallbox"] for v in eng._snapshot(1796424742.0)["vehicles"])  # ambiguous
+    eng.drivers = [_car("car1", online=False), _wallbox(True)]
+    assert not any(v["at_wallbox"] for v in eng._snapshot(1796424742.0)["vehicles"])  # adapter asleep: another car
+
+
+def test_snapshot_without_adapter_has_an_empty_vehicle_list(tmp_path):
+    eng = _engine(tmp_path)
+    eng.drivers = []
+    assert eng._snapshot(1796424742.0)["vehicles"] == []
+
+
+def test_the_car_at_the_wallbox_is_marked_even_without_a_value(tmp_path):
+    eng = _engine(tmp_path)
+    eng.drivers = [_car("car1", soc=None), _wallbox(True)]
+    car = eng._snapshot(1796424742.0)["vehicles"][0]
+    assert car["at_wallbox"] is True and car["soc"] is None  # formula not set up yet
+
+
+def test_no_car_is_marked_during_a_wallbox_test_or_with_an_old_answer(tmp_path):
+    eng = _engine(tmp_path)
+    eng.drivers = [_car("car1"), _wallbox(True)]
+    eng.controller.silence_wallbox_until = 1796424742.0 + 60  # fallback test: wallbox not read
+    assert not any(v["at_wallbox"] for v in eng._snapshot(1796424742.0)["vehicles"])
+    eng.controller.silence_wallbox_until = 0.0
+    assert eng._snapshot(1796424742.0)["vehicles"][0]["at_wallbox"] is True
+    assert eng._snapshot(1796424742.0 + 120)["vehicles"][0]["at_wallbox"] is False  # answer 2 min old

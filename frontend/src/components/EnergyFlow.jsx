@@ -1,5 +1,7 @@
 import { power, num } from '../format'
 import { splitUnit } from './ui'
+import { carBattery, carNode } from '../vehicles'
+import { useNarrow } from './HouseFlow'
 
 // Animated energy flow, read from left to right: sun, battery and grid feed the house, the house feeds the car.
 // Labels sit beside the sources, so no line crosses a text.
@@ -91,6 +93,13 @@ export function EnergyFlow({ live }) {
   const max = Math.max(1000, pv, house + ev, imp, exp)
   const soc = live?.soc
   const batKnown = live ? live.battery_known !== false : true
+  // car battery from the helio-obd adapter: the charging car's value is the big number with a
+  // ring around the icon, like the house battery; other cars are named under the graphic
+  const car = carBattery(live)
+  // the phone drawing has room only for the first word of the car's name
+  const narrow = useNarrow()
+  const node = carNode(live, car, false, narrow)
+  const ring = car.current?.soc != null ? Math.min(100, Math.max(0, car.current.soc)) : null
   const values = {
     pv: power(pv),
     grid: imp > exp ? `${power(imp)} Bezug` : exp > 15 ? `${power(exp)} Einspeisung` : power(0),
@@ -101,6 +110,7 @@ export function EnergyFlow({ live }) {
   const nodeValue = (key) => {
     if (key === 'bat') return soc != null ? `${num(soc)} %` : '–'
     if (key === 'grid') return power(Math.max(imp, exp))
+    if (key === 'ev' && node) return node.value
     if (key === 'ev') return ev > 15 ? power(ev) : live?.wallbox?.plugged ? 'bereit' : '–'
     if (key === 'pv') return power(pv)
     return power(house)
@@ -108,12 +118,13 @@ export function EnergyFlow({ live }) {
   const subText = (key) => {
     if (key === 'bat') return values.bat
     if (key === 'grid') return imp > exp && imp > 15 ? 'Bezug' : exp > 15 ? 'Einspeisung' : 'kein Austausch'
+    if (key === 'ev' && node) return node.status
     if (key === 'ev') return ev > 15 ? 'lädt' : values.ev
     if (key === 'home') return live?.load_estimated ? 'geschätzt' : 'ohne Auto'
     return pv > 15 ? 'erzeugt' : 'keine Sonne'
   }
   return (
-    <svg viewBox="-52 0 534 310" class="energy-flow" role="img" aria-label={`Energiefluss: Sonne ${values.pv}, Haus ${values.home}, Netz ${values.grid}, Batterie ${values.bat}, Auto ${values.ev}`}>
+    <svg viewBox="-52 0 534 310" class="energy-flow" role="img" aria-label={`Energiefluss: Sonne ${values.pv}, Haus ${values.home}, Netz ${values.grid}, Batterie ${values.bat}, Auto ${values.ev}${car.titles.length ? `, ${car.titles.join(', ')}` : ''}`}>
       <Flow from="pv" to="home" watts={pv} color="var(--c-pv)" max={max} />
       <Flow from="home" to="grid" watts={exp} color="var(--c-export)" max={max} />
       <Flow from="grid" to="home" watts={imp} color="var(--c-grid)" max={max} />
@@ -125,7 +136,8 @@ export function EnergyFlow({ live }) {
         const [v, u] = splitUnit(nodeValue(key))
         const left = n.side === 'left'
         const tx = left ? -size / 2 - 12 : 0
-        const ty = left ? -10 : size / 2 + 22
+        // the car's value sits a little lower, clear of its state-of-charge ring
+        const ty = left ? -10 : size / 2 + (key === 'ev' && ring != null ? 28 : 22)
         return (
           <g key={key} transform={`translate(${n.x},${n.y})`} class={`node node-${key}`}>
             <circle r={size / 2} class="node-tile" />
@@ -133,11 +145,16 @@ export function EnergyFlow({ live }) {
               <circle r={size / 2} class="node-soc" transform="rotate(-90)"
                 pathLength="100" style={{ stroke: n.color, strokeDasharray: `${soc} 100` }} />
             )}
+            {key === 'ev' && ring != null && (
+              <circle r={size / 2} class="node-soc" transform="rotate(-90)"
+                pathLength="100" style={{ stroke: n.color, strokeDasharray: `${ring} 100` }} />
+            )}
             <g style={{ color: n.color }} transform={`scale(${key === 'home' ? 1.25 : 1.1})`}><Icon kind={key} /></g>
             <g class={left ? 'node-text end' : 'node-text'}>
               <text x={tx} y={ty} class="node-value">{v}{u && <tspan class="unit" dx="3">{u}</tspan>}</text>
-              <text x={tx} y={ty} dy="1.15em" class="node-label">{n.label}</text>
+              <text x={tx} y={ty} dy="1.15em" class="node-label">{key === 'ev' && node && car.current ? (narrow ? (node.shortName.length > 10 ? `${node.shortName.slice(0, 9)}…` : node.shortName) : node.name.length > 18 ? `${node.name.slice(0, 17)}…` : node.name) : n.label}</text>
               <text x={tx} y={ty} dy="2.25em" class="node-sub">{subText(key)}</text>
+              {key === 'ev' && node?.age && !narrow && <text x={tx} y={ty} dy="3.4em" class="node-sub">{node.age}</text>}
             </g>
           </g>
         )

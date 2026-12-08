@@ -818,13 +818,14 @@ class Engine:
     def _snapshot(self, now: float) -> dict[str, Any]:
         inverters: dict[str, Any] = {}
         counters: dict[str, float | None] = {}
-        storage = wallbox = meter = inverter_grid = vehicle = None
+        storage = wallbox = meter = inverter_grid = None
+        vehicles: list[dict[str, Any]] = []
         for d in self.drivers:
             if isinstance(d, HelioObd):
                 # display only, never used by the charging control. The adapter sleeps while the
                 # car rests: its last values are kept, with the time of the measurement
                 st = d.state
-                vehicle = {"name": d.name, "online": st.online, "last_ok": st.last_ok, **(st.values or {})}
+                vehicles.append({"id": d.id, "name": d.name, "online": st.online, "last_ok": st.last_ok, **(st.values or {})})
                 continue
             v = d.state.values if d.state.online else None
             if isinstance(d, (SmaInverter, SmaHybrid)):
@@ -862,6 +863,7 @@ class Engine:
         if grid is not None:
             counters["grid_import_total_wh"] = grid.get("grid_import_total_wh")
             counters["grid_export_total_wh"] = grid.get("grid_export_total_wh")
+        _mark_vehicle_at_wallbox(vehicles, wallbox, now)
         pv = float(sum(i["power_w"] or 0 for i in inverters.values()))
         imp = float((grid or {}).get("grid_import_w", 0) or 0)
         exp = float((grid or {}).get("grid_export_w", 0) or 0)
@@ -902,8 +904,10 @@ class Engine:
             "inverters": inverters,
             "storage": storage,
             "wallbox": wallbox,
-            # car battery from the helio-obd adapter (None without one): soc, soc_time, online, ...
-            "vehicle": vehicle,
+            # car batteries from the helio-obd adapters: soc, soc_time, online, at_wallbox, ...
+            "vehicles": vehicles,
+            # the first adapter (None without one), kept for older clients
+            "vehicle": vehicles[0] if vehicles else None,
             "counters": counters,
             "devices": [d.state.as_dict() for d in self.drivers],
             **(self._price_now if self._price_now and now - self._price_now_at < 60 else self._price(now)),
@@ -1285,3 +1289,22 @@ class Engine:
             for table in ("samples", "inverter_samples", "input_samples", "daily", "inverter_daily", "input_daily", "events", "ev_sessions", "channel_samples"):
                 out[table] = conn.execute(f"DELETE FROM {table} WHERE source=?", (source,)).rowcount
         return out
+
+
+# an adapter's answer older than this does not count as "awake now": about three polls
+# (the frontend uses the same window in vehicles.js, AWAKE_S)
+VEHICLE_FRESH_S = 3 * HelioObd.MIN_INTERVAL_S
+
+
+def _mark_vehicle_at_wallbox(vehicles: list[dict[str, Any]], wallbox: dict[str, Any] | None, now: float) -> None:
+    """Sets `at_wallbox` on the car that is charging: the wallbox charges a car and exactly one
+    adapter answers with its car awake (an adapter only answers in the home WLAN, and it sleeps
+    while its car rests). This is a best guess, not a proof: with two awake cars Helio cannot
+    tell which one charges, so neither is marked; a car without an adapter is never marked, and
+    a car that is plugged in but not charging (full, paused) is not marked either. While the
+    wallbox is not read (a test, or it is unreachable) no car is marked, nor is a car whose
+    adapter last answered more than VEHICLE_FRESH_S ago."""
+    charging = bool(wallbox and wallbox.get("charging"))
+    awake = [v for v in vehicles if v.get("online") and v.get("car_awake") and now - (v.get("last_ok") or 0) < VEHICLE_FRESH_S]
+    for v in vehicles:
+        v["at_wallbox"] = charging and len(awake) == 1 and v is awake[0]

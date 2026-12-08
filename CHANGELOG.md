@@ -6,8 +6,27 @@ Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images 
 
 ## 2026-12-08
 
+### Hinzugefügt
+
+- **Auto-Akkustand auf der Startseite:** In der Grafik *Jetzt* (Symbol- und Hausansicht) ist der
+  Akkustand des ladenden Autos (OBD-Adapter helio-obd) der große Wert am Auto, wie bei der
+  Hausbatterie; darunter die Ladeleistung, „–“ solange unklar ist, welches Auto lädt. Die
+  Symbolansicht zeigt ihn zusätzlich als Ring; beide Ansichten nennen das Auto beim Namen (auf dem
+  Handy in der Symbolansicht nur das erste Wort) und den Messzeitpunkt („gerade gemessen“).
+- Unter der Grafik je Auto eine Zeile: das Auto an der Wallbox mit Messzeitpunkt, die anderen
+  gedämpft mit letztem Wert und Alter („Zweitwagen · 81 % · Stand vor 12 min“), oder ein Hinweis,
+  wenn der Akkustand des ladenden Autos unbekannt oder das Auto nicht eindeutig ist.
+- Die Karte *Wallbox* auf der Startseite nennt Auto und Akkustand.
+- Mehrere Adapter (mehrere Autos): Live-Daten mit `vehicles` (Liste, je Auto `at_wallbox`).
+  Als ladendes Auto gilt eine Schätzung: die Wallbox lädt und genau ein Adapter antwortet mit wachem
+  Auto (Antwort höchstens 90 s alt). Lädt ein Auto ohne Adapter, während ein anderes wach ist,
+  liegt sie falsch.
+- *Laden → Wallbox* zeigt alle Autos.
+
 ### Geändert
 
+- Live-Daten: `vehicle` ist jetzt der erste Adapter (vorher der letzte); das betrifft nur Anlagen
+  mit mehreren Adaptern.
 - Der Schalter **Sicherheitsmodus aufheben** steht nicht mehr oben in der Karte *Laden → Wallbox*,
   sondern unter *Laden → Ausfallsicherheit → Für Fachleute* bei den Tests an der Wallbox. Die
   Hinweise oben bleiben und nennen den neuen Ort.
