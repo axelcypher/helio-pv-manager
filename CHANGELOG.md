@@ -15,6 +15,14 @@ Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images 
 
 ### Hinzugefügt
 
+- **Laden nach Akkustand des Autos** (Karte *Akku des Autos* auf *Laden*): „Laden bis“ pausiert,
+  sobald das Auto den Wert erreicht hat, bis es abgesteckt wird; „Mindestens“ lädt darunter mit
+  voller Leistung, auch mit Netzstrom, in jedem Modus außer „Aus“. Es zählt nur ein Akkustand, den
+  der OBD-Adapter nach dem Einstecken gemessen hat; ohne ihn entscheidet der Lademodus wie bisher.
+  Pausiert wird nur ein Auto, dessen Akkustand beim Laden sichtbar gestiegen ist (so wird kein
+  Gastauto wegen eines wach danebenstehenden Autos angehalten). Ohne bestandenen Rückfalltest lädt
+  das Auto am Ziel langsam weiter statt zu pausieren. Standard: beides aus.
+
 - **Auto-Akkustand ohne Formel im Adapter:** Liefert helio-obd selbst noch keinen Wert, rechnet
   Helio ihn aus den letzten Antworten der Suchanfragen (`/api/probes`, nur lesend), Standard
   OBD-PID 015B, eigene Formel je Adapter in den Geräte-Einstellungen; angezeigt mit „ca.“. Mit nur

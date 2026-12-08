@@ -33,6 +33,39 @@ Batterie das Auto mitladen darf und bis zu welchem Ladezustand, bis zu welchem S
 Vorrang hat, Phasen, Mindest-/Höchststrom. Optional sperrt die App die Batterie über die externe
 Leistungsvorgabe des Storage (40151/40149), wenn sie nicht ins Auto entladen soll.
 
+**Nach Akkustand des Autos** (Karte *Akku des Autos*, `helio/controller.py` `car_rule`, Wert vom
+OBD-Adapter [helio-obd](#auto-akkustand-helio-obd)):
+
+- **Laden bis** (`charging.car_target_soc`, 20–100 %, 100 = keine Grenze): Hat das Auto den Wert
+  erreicht, pausiert Helio, bis es abgesteckt oder das Ziel geändert wird, in jedem Modus. Die
+  Pause ist eine normale Pause: ohne bestandenen Rückfalltest (oder aufgehobenen
+  Sicherheitsmodus) lädt das Auto mit dem Mindeststrom weiter.
+- **Mindestens** (`charging.car_min_soc`, 0–90 %, 0 = aus, muss unter „Laden bis“ liegen):
+  Darunter lädt Helio mit dem Höchststrom, auch mit Netzstrom, in jedem Modus außer „Aus“.
+- Es zählt nur ein Akkustand, den der Adapter **nach dem Einstecken** gemessen hat (2 min
+  Toleranz für die Uhren): ein älterer Wert kann von vor einer Fahrt stammen, denn der Adapter
+  meldet sich nur im WLAN zu Hause. Ohne einen solchen Wert, ohne Adapter oder mit mehreren
+  Autos ohne erkanntes Auto an der Wallbox entscheidet allein der Lademodus, wie bisher.
+- Als Auto an der Wallbox gilt das mit `at_wallbox`, sonst das einzige Auto mit Adapter (ein
+  pausiertes Auto schläft und ist nicht markiert). **Pausieren** darf „Laden bis“ aber nur ein
+  Auto, das in diesem Steckvorgang **nachweislich** lud: als `at_wallbox` markiert, und währenddessen
+  stieg sein Akkustand um mindestens 2 % (1 % kann Schwankung eines geschätzten Werts sein) und der Sitzungszähler der Wallbox wuchs (ohne Zähler:
+  die Wallbox lud mit über 500 W). `at_wallbox` allein ist nur eine Schätzung; ein wach in der
+  Einfahrt stehendes Auto wäre markiert, während ein anderes lädt. Wird später ein anderes Auto
+  markiert, gilt der Nachweis nicht mehr. „Mindestens“ erhöht nur den Strom und gilt auch für
+  das einzige Auto ohne Nachweis; ohne gültigen Wert endet es, dann entscheidet der Lademodus.
+- „Mindestens“ hat 2 % Hysterese: einmal erreicht, beginnt es erst darunter wieder.
+- Neu entschieden wird nach dem Abstecken, wenn der Sitzungszähler der Wallbox (401Eh) neu
+  beginnt, wenn die Wallbox länger als 2 min nicht erreichbar war, während eines Tests und
+  solange nicht geschrieben werden darf (ein Abstecken in der Zeit bliebe sonst unbemerkt).
+  Nach einem Neustart von Helio gilt ein erreichtes Ziel als vergessen: das Auto lädt, bis ein
+  neuer Wert gemessen ist (lieber laden als stehen bleiben). Ein Messzeitpunkt in der Zukunft
+  (falsche Uhr im Adapter) und Werte außerhalb 0–100 % zählen nicht.
+- Ein geschätzter Akkustand („ca.“, ohne Formel im Adapter) zählt genauso; die Grenzen können dann
+  einige Prozent danebenliegen. Erreichtes Ziel: Ereignis `charge_target` (ohne Benachrichtigung).
+- Live-Daten: `control.car` mit `name`, `soc`, `estimated`, `valid` (seit dem Einstecken
+  gemessen) und `rule` (`target`, `min` oder `null`).
+
 **Ausfallsicherheit** (`helio/controller.py`):
 
 - Die App stoppt nie eine Ladesitzung (4105h), sie pausiert nur mit einer Stromgrenze < 6 A.
@@ -70,8 +103,9 @@ Den Akkustand des Autos liefert der selbstgebaute OBD-Adapter **helio-obd** (Rep
 `helio-obd`: ESP32 + CAN-Transceiver am OBD-Port, Firmware, Verdrahtung und API dort).
 Helio bindet ihn als Gerätetyp `helio_obd` an (`helio/devices.py`, Klasse `HelioObd`):
 
-- **Nur Anzeige.** Helio fragt `GET http://<host>:<port>/api/state` ab und schreibt nie etwas an
-  den Adapter. Die Ladesteuerung nutzt den Wert nicht; er steht auf *Laden → Wallbox* unter dem
+- **Nur lesend.** Helio fragt `GET http://<host>:<port>/api/state` ab und schreibt nie etwas an
+  den Adapter. Die Ladesteuerung nutzt den Wert für „Laden bis“ und „Mindestens“
+  (siehe [Ladesteuerung](#ladesteuerung)); er steht auf *Laden → Wallbox* unter dem
   Zustand der Wallbox („Akku Auto: 72 % · gemessen vor 2 min“) und auf der Startseite
   in der Grafik *Jetzt*: für das ladende Auto als großer Wert am Auto (Symbolansicht zusätzlich als
   Ring, Hausansicht mit dem Namen des Autos, „–“ solange unklar); darunter eine Zeile in Worten

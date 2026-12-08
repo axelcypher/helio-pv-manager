@@ -21,6 +21,13 @@ Failsafe design ("die Säule läuft ohne die App weiter wie bisher"):
   test. Knowingly accepted: a crash during a pause leaves the car paused until Helio runs
   again. The test results themselves are not touched.
 - Every write needs HELIO_CONTROL and the device's own `allow_writes`.
+- The car's state of charge (helio-obd adapter) can end or force a charge: "laden bis"
+  (`car_target_soc`) pauses once the car reached it, until it is unplugged; "mindestens"
+  (`car_min_soc`) charges with the highest current below it, in every mode but "Aus". Only a
+  value measured after the car was plugged in counts (an older one may be from before a
+  drive). Without such a value the mode alone decides, exactly as without an adapter. The
+  target pause is a pause like any other: without a passed fallback test (or the override)
+  the car keeps charging slowly.
 - The battery hold (SMA external setpoint) is stored in the database; a hold left behind by
   a crash is released on the next start, and a failed release is retried every poll.
 """
@@ -49,6 +56,10 @@ MODES = {
 SMA_REG_CTRL = 40151  # U32 802 = Steuerung über Kommunikation aktiv, 803 = inaktiv
 SMA_REG_SETPOINT = 40149  # S32 Wirkleistungsvorgabe W
 SAFE_TIMEOUT_S = 65535  # longest ABB communication timeout, used until the test proved the short one safe
+# the adapter's clock (NTP) against ours: a value measured this much before the plug-in still counts
+CAR_SOC_SKEW_S = 120
+# the wallbox unreachable this long: an unplug may have gone unnoticed, the car rules start afresh
+CAR_FORGET_OFFLINE_S = 120
 
 
 def de(value: float, digits: int = 1) -> str:
@@ -110,6 +121,24 @@ class ControlState:
     pause_blocked: bool = False
     storage_error: str | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
+    # car state of charge rules (helio-obd): when the car was plugged in, the target that was
+    # reached in this plug-in (None = not reached), and whether the minimum rule is charging
+    plugged_since: float | None = None
+    car_target_reached: float | None = None
+    car_min_active: bool = False
+    car_min_done: bool = False  # the minimum was reached once in this plug-in (hysteresis)
+    car_marked: str | None = None  # id of the car proven to be at the wallbox in this plug-in
+    car_candidate: tuple[Any, float, float] | None = None  # (id, soc, session_wh) when first marked
+    session_wh: float | None = None
+    unreachable_since: float | None = None
+    ev_w: float = 0.0
+    car: dict[str, Any] | None = None
+
+    def forget_car(self) -> None:
+        """A new plug-in (or one Helio may have missed): decide the car rules afresh."""
+        self.plugged_since = self.car_target_reached = self.car_marked = self.session_wh = self.car = None
+        self.car_candidate = None
+        self.car_min_active = self.car_min_done = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -125,6 +154,9 @@ class ControlState:
             "fallback_detected": self.fallback_detected,
             "pause_blocked": self.pause_blocked,
             "storage_error": self.storage_error,
+            # the car the rules looked at: name, soc, estimated, valid (measured since plug-in),
+            # rule ("target", "min" or None); None without a plugged car with an adapter
+            "car": self.car,
         }
 
 
@@ -185,6 +217,90 @@ def target_current(snap: dict[str, Any], conf: dict[str, Any], st: ControlState,
             return min_a, "charging", f"Überschuss zu gering, Pause in {conf['stop_delay_s'] - waited:.0f} s"
     need = min_a * per_amp
     return 0.0, "paused", f"Warte auf PV-Überschuss ({max(0, available):.0f} von {need:.0f} W)"
+
+
+def car_for_control(vehicles: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """The car at the wallbox: the one marked `at_wallbox`, else the only car with an adapter
+    (a paused car sleeps, so it is not marked). With several cars and none marked: none."""
+    vehicles = vehicles or []
+    marked = [v for v in vehicles if v.get("at_wallbox")]
+    if len(marked) == 1:
+        return marked[0]
+    return vehicles[0] if len(vehicles) == 1 else None
+
+
+def car_soc_valid(car: dict[str, Any] | None, plugged_since: float | None, now: float | None = None) -> bool:
+    """A state of charge measured since the car was plugged in; an older one can be from
+    before a drive (the adapter only reports in the home WLAN). A time in the future (the
+    adapter's clock is wrong) does not count either."""
+    if car is None or plugged_since is None:
+        return False
+    soc, measured = car.get("soc"), car.get("soc_time")
+    if not _finite(soc) or not _finite(measured) or not 0 <= float(soc) <= 100:
+        return False
+    if now is not None and measured > now + CAR_SOC_SKEW_S:
+        return False
+    return measured >= plugged_since - CAR_SOC_SKEW_S
+
+
+def _finite(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+CAR_PROOF_RISE = 2.0  # rise of the car's state of charge, %, that proves it charges here
+CAR_MIN_HYST = 2.0  # once the minimum was reached, it starts again only this far below
+
+
+def _prove_car(car: dict[str, Any] | None, soc: float | None, st: ControlState) -> None:
+    """`at_wallbox` is a guess (the wallbox charges and exactly one adapter is awake): an awake
+    car in the driveway would be marked while another car charges. A car counts as proven at
+    the wallbox only when, while marked, its state of charge rose by at least 1 % and the
+    wallbox's session energy grew (CAR_PROOF_RISE, 2 % so an estimate's jitter is not enough). Another car marked later withdraws the proof."""
+    if car is None or not car.get("at_wallbox"):
+        return
+    cid = car.get("id")
+    if st.car_marked is not None and st.car_marked != cid:
+        st.car_marked, st.car_candidate = None, None
+    if st.car_marked == cid or soc is None:
+        return
+    session = st.session_wh if st.session_wh is not None else 0.0
+    cand = st.car_candidate
+    if cand is None or cand[0] != cid or soc < cand[1]:
+        st.car_candidate = (cid, soc, session)
+    elif soc >= cand[1] + CAR_PROOF_RISE and (session > cand[2] or (st.session_wh is None and st.ev_w > 500)):
+        st.car_marked = cid
+
+
+def car_rule(car: dict[str, Any] | None, conf: dict[str, Any], st: ControlState, now: float | None = None) -> str | None:
+    """Which car rule decides now: "target" (reached "laden bis", stays until unplugged or the
+    target is changed), "min" (below "mindestens", until reached) or None (the mode decides).
+
+    The target pauses only a car that was marked at the wallbox (`at_wallbox`) in this
+    plug-in: the only car with an adapter may be parked next to a guest car that charges.
+    The minimum only raises the current, so the only car counts for it unmarked as well."""
+    target = float(conf.get("car_target_soc", 100))
+    minimum = float(conf.get("car_min_soc", 0))
+    valid = car_soc_valid(car, st.plugged_since, now)
+    soc = float(car["soc"]) if valid and car is not None else None
+    _prove_car(car, soc, st)
+    if st.car_target_reached is not None and st.car_target_reached != target:
+        st.car_target_reached = None  # another target: decide again
+    marked = car is not None and st.car_marked is not None and car.get("id") == st.car_marked
+    if soc is not None and marked and target < 100 and soc >= target:
+        st.car_target_reached = target
+    if st.car_target_reached is not None:
+        st.car_min_active = False
+        return "target"
+    if minimum <= 0:
+        st.car_min_active = st.car_min_done = False
+    elif soc is None:
+        st.car_min_active = False  # without a valid value the mode decides
+    else:
+        if st.car_min_active and soc >= minimum:
+            st.car_min_active, st.car_min_done = False, True
+        elif not st.car_min_active:
+            st.car_min_active = soc < minimum - (CAR_MIN_HYST if st.car_min_done else 0.0)
+    return "min" if st.car_min_active else None
 
 
 class ChargeController:
@@ -276,6 +392,13 @@ class ChargeController:
     def storage_writable(self) -> bool:
         return self.enabled and self.storage is not None and self.storage.writes_allowed
 
+    async def _safe_event(self, level: str, category: str, message: str) -> None:
+        """An event that must never cost the current write of this round."""
+        try:
+            await self._event(level, category, message)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Ereignis %s nicht gespeichert: %s", category, exc)
+
     async def _event(self, level: str, category: str, message: str) -> None:
         if self.emit:
             await self.emit(level, category, message, device="wallbox")
@@ -303,6 +426,7 @@ class ChargeController:
         st = self.state
         wb_values = snap.get("wallbox")
         if not self.wallbox_writable():
+            st.forget_car()  # an unplug in the meantime would go unnoticed
             st.phase = "disabled"
             if not self.enabled:
                 st.reason = "Steuerung deaktiviert (nur Anzeige)"
@@ -312,12 +436,19 @@ class ChargeController:
                 st.reason = "Schreibzugriff auf die Wallbox nicht freigegeben"
             return
         if st.test is not None or now < self.silence_wallbox_until:
+            st.forget_car()
             st.phase = "test"
             return
         if not wb_values:
+            # a short dropout keeps the car rules; a longer one could hide an unplug
+            if st.unreachable_since is None:
+                st.unreachable_since = now
+            elif now - st.unreachable_since > CAR_FORGET_OFFLINE_S:
+                st.forget_car()
             st.phase, st.reason = "fallback", "Wallbox nicht erreichbar"
             st.timeout_set = False
             return
+        st.unreachable_since = None
         timeout = effective_timeout(conf, self.wallbox_identity())
         readback = wb_values.get("comm_timeout_s")
         if not st.timeout_set and readback is not None:
@@ -335,23 +466,66 @@ class ChargeController:
         except Exception as exc:  # noqa: BLE001 - never at the cost of the current itself
             log.warning("Rückfallgrenze der Wallbox nicht geschrieben: %s", exc)
         st.pause_blocked = False
+        rule = None
         if not wb_values.get("plugged"):
             target, phase, reason = float(conf["fallback_a"]), "idle", "Kein Fahrzeug, Rückfallstrom gesetzt"
             st.surplus_since = st.deficit_since = None
+            st.forget_car()
         else:
-            target, phase, reason = target_current(snap, conf, st, now)
+            session = wb_values.get("session_wh")
+            if _finite(session) and st.session_wh is not None and session < st.session_wh - 1:
+                st.forget_car()  # the charger started a new session: a re-plug Helio missed
+            if st.plugged_since is None:
+                st.plugged_since = now
+            st.session_wh = float(session) if _finite(session) else st.session_wh
+            reached_before = st.car_target_reached
+            target, phase, reason, rule = self._car_or_mode(snap, conf, now)
             if target < float(conf["min_a"]) and not self.pause_allowed(conf):
                 # without a proven fallback a pause could outlive a crash of the app
                 target, phase = float(conf["min_a"]), "charging"
                 st.pause_blocked = True
+            if rule == "target" and reached_before is None:
+                name = (st.car or {}).get("name") or "Das Auto"
+                then = "lädt wegen des Sicherheitsmodus langsam weiter" if st.pause_blocked else "Laden pausiert bis zum Abstecken"
+                await self._safe_event("info", "charge_target", f"{name} hat das Ziel erreicht (laden bis {float(conf['car_target_soc']):.0f} %), {then}")
         await self._check_readback(wb_values)
-        if st.pause_blocked or (phase == "charging" and st.deficit_since is not None and not self.pause_allowed(conf)):
+        if rule == "target" and st.pause_blocked:
+            reason += ", lädt zur Sicherheit langsam weiter"
+        elif st.pause_blocked or (phase == "charging" and st.deficit_since is not None and not self.pause_allowed(conf)):
             reason = "Sicherheitsmodus: zu wenig Sonne, lädt trotzdem langsam weiter (pausiert erst nach bestandenem Rückfalltest)"
             st.pause_blocked = True
         if target != st.written_a or now - st.last_write >= conf["heartbeat_s"]:
             await self.wallbox.set_current_limit(target)
             st.written_a, st.last_write = target, now
         st.target_a, st.phase, st.reason = target, phase, reason
+
+    def _car_or_mode(self, snap: dict[str, Any], conf: dict[str, Any], now: float) -> tuple[float, str, str, str | None]:
+        """Target current with the car rules on top of the mode. "Aus" stays off."""
+        st = self.state
+        car = car_for_control(snap.get("vehicles"))
+        st.ev_w = float(snap.get("ev_w") or 0)
+        rule = car_rule(car, conf, st, now) if conf["mode"] != "off" else None
+        valid = car_soc_valid(car, st.plugged_since, now)
+        st.car = None if car is None else {
+            "name": car.get("name") or "Auto",
+            "soc": car.get("soc"),
+            "estimated": bool(car.get("soc_estimated")),
+            "valid": valid,
+            "rule": rule,
+            # the thresholds this decision used (the UI names them, not the slider's new value)
+            "target_soc": st.car_target_reached if rule == "target" else None,
+            "min_soc": float(conf.get("car_min_soc", 0)) if rule == "min" else None,
+        }
+        name = (car or {}).get("name") or "Das Auto"
+        soc_txt = f"{'ca. ' if (car or {}).get('soc_estimated') else ''}{float(car['soc']):.0f} %" if valid and car else None
+        if rule == "target":
+            st.surplus_since = st.deficit_since = None
+            return 0.0, "paused", f"Ziel erreicht: {name} hat {soc_txt or 'das Ziel'} (laden bis {float(conf['car_target_soc']):.0f} %)", rule
+        if rule == "min":
+            st.surplus_since = st.deficit_since = None
+            return float(conf["max_a"]), "charging", f"Unter dem Mindest-Akkustand: lädt voll bis {float(conf['car_min_soc']):.0f} % ({name} hat {soc_txt or 'zu wenig'})", rule
+        amps, phase, reason = target_current(snap, conf, st, now)
+        return amps, phase, reason, None
 
     async def _ensure_fallback_limit(self, wb: dict[str, Any], conf: dict[str, Any]) -> None:
         """Firmware 1.8+: the charger's own fallback limit is the fallback current, so it charges

@@ -822,8 +822,9 @@ class Engine:
         vehicles: list[dict[str, Any]] = []
         for d in self.drivers:
             if isinstance(d, HelioObd):
-                # display only, never used by the charging control. The adapter sleeps while the
-                # car rests: its last values are kept, with the time of the measurement
+                # never written to. The charging control uses the state of charge of the car at
+                # the wallbox for "laden bis"/"mindestens" (controller.car_rule). The adapter sleeps
+                # while the car rests: its last values are kept, with the time of the measurement
                 st = d.state
                 vehicles.append({"id": d.id, "name": d.name, "online": st.online, "last_ok": st.last_ok, **(st.values or {})})
                 continue

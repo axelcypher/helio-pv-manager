@@ -96,6 +96,8 @@ export function Charging({ live }) {
       </Card>
       {msg && <div class="toast" role="alert">{msg}</div>}
 
+      <CarLimits s={s} setDraft={setDraft} save={save} locked={locked} pauseOk={pauseOk} carList={carList} ctl={ctl} plugged={!!wb?.plugged} />
+
       <Card title="Batterie und Auto">
         {data?.storage_control_supported === false && (
           <p class="lead-note">Helio stellt den Ladestrom so ein, dass er zur Sonne passt. Sperren kann Helio die Batterie an diesem Wechselrichter nicht: Lädt das Auto, kann der Wechselrichter auch Batteriestrom dazugeben.</p>
@@ -171,6 +173,53 @@ export function Charging({ live }) {
 
       <Sessions sessions={sessions} />
     </div>
+  )
+}
+
+/** "Laden bis" and "mindestens" by the car's state of charge (helio-obd, controller.car_rule). */
+function CarLimits({ s, setDraft, save, locked, pauseOk, carList, ctl, plugged }) {
+  const target = s.car_target_soc ?? 100
+  const minimum = s.car_min_soc ?? 0
+  const car = ctl?.car
+  const active = target < 100 || minimum > 0
+  const noCar = !carList.length
+  const socOf = (c) => c.soc == null ? '' : ` (${c.estimated ? 'ca. ' : ''}${Math.round(c.soc)} %)`
+  let status = null
+  // the thresholds the controller used, not the slider's value after a change
+  if (car?.rule === 'target') status = `${car.name}${socOf(car)} hat das Ziel von ${car.target_soc ?? target} % erreicht. ${pauseOk ? 'Helio pausiert, bis das Auto abgesteckt wird.' : 'Vorerst lädt das Auto langsam weiter (siehe Ausfallsicherheit).'}`
+  else if (car?.rule === 'min') status = `${car.name}${socOf(car)} hat weniger als ${car.min_soc ?? minimum} % und lädt bis dahin mit voller Leistung, auch mit Netzstrom.`
+  else if (plugged && car && !car.valid && active) status = `Helio wartet auf den ersten Akkustand von ${car.name} seit dem Einstecken (kann einige Minuten dauern). Bis dahin entscheidet der Lademodus.`
+  else if (plugged && !car && carList.length > 1 && active) status = 'Helio erkennt erst, welches Auto an der Wallbox hängt, wenn es lädt. Bis dahin entscheidet der Lademodus.'
+  // both sliders on the same 0 to 100 % scale; a value past the other limit is clamped
+  const setTarget = (v) => Math.max(20, minimum > 0 ? minimum + 5 : 0, v)
+  const setMin = (v) => (v <= 0 ? 0 : Math.min(90, target - 5, v))
+  const safety = 'wenn die Prüfung unter „Ausfallsicherheit“ bestanden ist'
+  return (
+    <Card title="Akku des Autos" class="span-2" subtitle={locked && !noCar ? 'Einstellbar, sobald die Wallbox eingerichtet und die Ladesteuerung an ist.' : carList.length > 1 ? 'Gilt für alle Autos.' : undefined}>
+      {noCar && <p class="lead-note">Dafür braucht Helio den Akkustand vom OBD-Adapter im Auto (Einstellungen → Geräte). Ohne ihn entscheidet nur der Lademodus.</p>}
+      {status && <p class="lead-note">{status}</p>}
+      {!noCar && <fieldset class="plain" disabled={locked}>
+        <div class="form-grid">
+          <Field label={target >= 100 ? 'Laden bis: voll' : `Laden bis ${target} %`}
+            hint={pauseOk ? 'Ist der Wert erreicht, pausiert Helio, bis das Auto abgesteckt wird. Ganz rechts: voll.' : `Ist der Wert erreicht, lädt das Auto vorerst nur noch langsam weiter. Erst ${safety}, pausiert Helio bis zum Abstecken. Ganz rechts: voll.`}>
+            <input type="range" min="20" max="100" step="5" value={target} aria-valuetext={target >= 100 ? 'voll' : `${target} %`}
+              onInput={(e) => setDraft({ ...s, car_target_soc: setTarget(Number(e.currentTarget.value)) })}
+              onChange={(e) => save({ car_target_soc: setTarget(Number(e.currentTarget.value)) })} />
+          </Field>
+          <Field label={minimum <= 0 ? 'Mindestens: aus' : `Mindestens ${minimum} %, auch mit Netzstrom`}
+            hint="Darunter lädt Helio mit voller Leistung, in jedem Lademodus außer „Aus“. Ganz links: aus. Bleibt mindestens 5 % unter „Laden bis“.">
+            <input type="range" min="0" max="100" step="5" value={minimum} aria-valuetext={minimum <= 0 ? 'aus' : `${minimum} %`}
+              onInput={(e) => setDraft({ ...s, car_min_soc: setMin(Number(e.currentTarget.value)) })}
+              onChange={(e) => save({ car_min_soc: setMin(Number(e.currentTarget.value)) })} />
+          </Field>
+        </div>
+        {carList.some((c) => c.soc_estimated) && <p class="muted small">Der Akkustand ist noch geschätzt („ca.“), die Grenzen damit auch.</p>}
+        <details class="expert"><summary>Für Fachleute</summary>
+          <p class="muted small">Helio nimmt nur einen Akkustand, der nach dem Einstecken gemessen wurde. Der kommt meist gleich, solange das Auto noch wach ist; schläft es schon, entscheidet bis dahin der Lademodus.</p>
+          <p class="muted small">Pausiert wird (nach bestandener Prüfung) nur ein Auto, dessen Akkustand beim Laden um mindestens 2 % gestiegen ist, während die Wallbox Energie abgab; so hält ein wach danebenstehendes Auto kein anderes an. „Laden bis“ liegt zwischen 20 und 100 %, „Mindestens“ immer mindestens 5 % darunter. Nach einem Neustart von Helio oder einer längeren Störung der Wallbox entscheidet Helio neu und lädt bis zum nächsten Messwert.</p>
+        </details>
+      </fieldset>}
+    </Card>
   )
 }
 

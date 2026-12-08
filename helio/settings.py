@@ -126,6 +126,11 @@ def defaults(config: Config) -> dict[str, Any]:
             # passed fallback test. A crash during a pause then leaves the car paused until
             # Helio runs again (a normal stop still writes the fallback current).
             "safety_override": False,
+            # the car's state of charge from the helio-obd adapter (controller.car_rule):
+            # pause once the car reached this (100 = no limit) ...
+            "car_target_soc": 100,
+            # ... and charge with the highest current below this, in every mode but "Aus" (0 = off)
+            "car_min_soc": 0,
         },
         "notifications": {
             "email": {"enabled": False, "to": []},

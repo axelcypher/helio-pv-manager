@@ -72,6 +72,10 @@ def check_charging(merged: dict[str, Any], defaults: dict[str, Any]) -> None:
     _range(merged, "battery_priority_soc", 0, 100, "Batterie-Vorrang")
     _range(merged, "bat_max_charge_w", 0, 20000, "Max. Ladeleistung Batterie")
     _range(merged, "bat_max_discharge_w", 0, 20000, "Max. Entladeleistung Batterie")
+    _range(merged, "car_target_soc", 20, 100, "Auto laden bis")
+    _range(merged, "car_min_soc", 0, 90, "Auto mindestens")
+    if float(merged["car_min_soc"]) > 0 and float(merged["car_min_soc"]) >= float(merged["car_target_soc"]):
+        raise Invalid("„Mindestens“ muss unter „Laden bis“ liegen")
 
 
 _ID = re.compile(r"^[a-z0-9_-]{1,32}$")
