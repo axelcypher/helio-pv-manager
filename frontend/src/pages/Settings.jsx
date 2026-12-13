@@ -386,6 +386,14 @@ function Notifications({ conf, meta, save }) {
       setTest(Object.entries(r).map(([k, v]) => `${meta.channels[k]}: ${v}`).join(', '))
     } catch (e) { setTest(e.message) }
   }
+  const runWeekly = async () => {
+    setTest('…')
+    try {
+      await save('notifications', c)
+      const r = await api('/api/notify/weekly', { method: 'POST' })
+      setTest(Object.entries(r).map(([k, v]) => `${meta.channels[k]}: ${v}`).join(', '))
+    } catch (e) { setTest(e.message) }
+  }
   return (
     <>
       <Card title="Kanäle">
@@ -416,6 +424,7 @@ function Notifications({ conf, meta, save }) {
         <div class="btn-row">
           <button class="btn primary" onClick={() => save('notifications', c)}>Speichern</button>
           <button class="btn" onClick={runTest}>Speichern und Testnachricht senden</button>
+          <button class="btn" onClick={runWeekly}>Wochenbericht jetzt senden</button>
         </div>
         {test && <div class="muted small">{test}</div>}
       </Card>

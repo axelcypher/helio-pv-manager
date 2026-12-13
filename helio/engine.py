@@ -1244,7 +1244,7 @@ class Engine:
             except Exception:
                 log.exception("Tagesaufgaben fehlgeschlagen")
 
-    async def _weekly_report(self, sunday: str) -> None:
+    async def _weekly_report(self, sunday: str, force: bool = False) -> dict[str, str]:
         monday = (date.fromisoformat(sunday) - timedelta(days=6)).isoformat()
         w = await asyncio.to_thread(self.stats.week, monday)
         t = {**w["totals"], **w["kpi"], "pv_peak_w": w["peak_w"]}
@@ -1256,7 +1256,7 @@ class Engine:
             f"Auto {de(t['ev_wh'] / 1000)} kWh. Autarkie {((t.get('autarky_rate') or 0) * 100):.0f} %."
         )
         html = report_html(period, t, w["finance"], self.config.public_url, days)
-        await self.notifier.notify("weekly_report", f"Wochenbilanz {period}", text, html=html, tag="Bericht")
+        return await self.notifier.notify("weekly_report", f"Wochenbilanz {period}", text, force=force, html=html, tag="Bericht")
 
     def retention(self) -> dict[str, int]:
         r = self.settings.get("retention")

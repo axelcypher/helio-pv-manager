@@ -299,3 +299,8 @@ def test_analysis_rejects_odd_month_keys(tmp_path):
         for key in ("0999-01", "1-01", "2026-13"):
             assert c.get(f"/api/analysis/consumption?period=month&key={key}").status_code == 400
         assert c.get("/api/analysis/consumption?period=month&key=2026-06").status_code == 200
+
+
+def test_weekly_report_now_without_channel(tmp_path):
+    with make(tmp_path) as c:
+        assert c.post("/api/notify/weekly").status_code == 400

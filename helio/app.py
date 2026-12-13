@@ -11,7 +11,7 @@ import os
 import secrets
 import time
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -538,6 +538,16 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         if not results:
             hint = " (E-Mail braucht zusätzlich den SMTP-Server, der noch nicht eingerichtet ist)" if not config.smtp_host else ""
             raise HTTPException(400, "Kein Kanal vollständig eingerichtet und aktiviert" + hint)
+        return results
+
+    @app.post("/api/notify/weekly")
+    async def notify_weekly():
+        """The weekly report for the running week (Monday to today), right now."""
+        today = datetime.now(engine.zone).date()
+        sunday = (today + timedelta(days=6 - today.weekday())).isoformat()
+        results = await engine._weekly_report(sunday, force=True)
+        if not results:
+            raise HTTPException(400, "Kein Kanal vollständig eingerichtet und aktiviert")
         return results
 
     # --- import -------------------------------------------------------------------------
