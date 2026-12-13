@@ -1,5 +1,6 @@
 """Notifications. Channels register in CHANNELS; adding WhatsApp or anything else later is
-one more class with `send(subject, text)`."""
+one more class with `send(subject, text)`. An HTML body (only mail shows it) and a subject
+tag like "Bericht" come as keywords; channels that cannot use them ignore them."""
 
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ class Channel:
     def configured(self) -> bool:
         return bool(self.conf.get("enabled"))
 
-    async def send(self, subject: str, text: str) -> None:
+    async def send(self, subject: str, text: str, **extra: Any) -> None:
         raise NotImplementedError
 
 
@@ -38,15 +39,17 @@ class EmailChannel(Channel):
     def configured(self) -> bool:
         return bool(self.conf.get("enabled") and self.conf.get("to") and self.config.smtp_host)
 
-    async def send(self, subject: str, text: str) -> None:
+    async def send(self, subject: str, text: str, html: str | None = None, tag: str = "", **_: Any) -> None:
         msg = EmailMessage()
-        msg["Subject"] = f"Helio: {subject}"
+        msg["Subject"] = f"[{tag}] Helio: {subject}" if tag else f"Helio: {subject}"
         msg["From"] = self.config.smtp_from
         msg["To"] = ", ".join(self.conf["to"])
         body = text
         if self.config.public_url:
             body += f"\n\n{self.config.public_url}"
         msg.set_content(body)
+        if html:
+            msg.add_alternative(html, subtype="html")
 
         def _send() -> None:
             with smtplib.SMTP(self.config.smtp_host, self.config.smtp_port, timeout=15) as smtp:
@@ -66,7 +69,7 @@ class DiscordChannel(Channel):
     def configured(self) -> bool:
         return bool(self.conf.get("enabled") and self.conf.get("webhook"))
 
-    async def send(self, subject: str, text: str) -> None:
+    async def send(self, subject: str, text: str, **_: Any) -> None:
         async with httpx.AsyncClient(timeout=10) as client:
             r = await client.post(self.conf["webhook"], json={"content": f"**{subject}**\n{text}"})
             r.raise_for_status()
@@ -79,7 +82,7 @@ class TelegramChannel(Channel):
     def configured(self) -> bool:
         return bool(self.conf.get("enabled") and self.conf.get("token") and self.conf.get("chat_id"))
 
-    async def send(self, subject: str, text: str) -> None:
+    async def send(self, subject: str, text: str, **_: Any) -> None:
         url = f"https://api.telegram.org/bot{self.conf['token']}/sendMessage"
         async with httpx.AsyncClient(timeout=10) as client:
             r = await client.post(url, json={"chat_id": self.conf["chat_id"], "text": f"{subject}\n{text}"})
@@ -95,7 +98,7 @@ RULE_LABELS = {
     "device_offline": "Gerät nicht erreichbar / wieder da",
     "device_error": "Gerätefehler oder Warnung",
     "control_fallback": "Wallbox im Rückfallbetrieb",
-    "daily_summary": "Tageszusammenfassung (21:30)",
+    "weekly_report": "Wochenbericht (sonntags 21:30)",
 }
 
 
@@ -108,7 +111,7 @@ class Notifier:
         conf = self.get_conf()
         return [cls(conf.get(name, {}), self.config) for name, cls in CHANNELS.items()]
 
-    async def notify(self, rule: str, subject: str, text: str, force: bool = False) -> dict[str, str]:
+    async def notify(self, rule: str, subject: str, text: str, force: bool = False, **extra: Any) -> dict[str, str]:
         if not force and not self.config.notify:
             log.info("Benachrichtigung unterdrückt (HELIO_NOTIFY=false): %s", subject)
             return {}
@@ -120,7 +123,7 @@ class Notifier:
             if not channel.configured():
                 continue
             try:
-                await channel.send(subject, text)
+                await channel.send(subject, text, **extra)
                 results[channel.name] = "ok"
             except Exception as exc:
                 err = _safe_error(exc)

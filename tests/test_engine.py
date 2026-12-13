@@ -292,3 +292,18 @@ def test_notify_off_sends_nothing_but_the_test(tmp_path, monkeypatch):
     assert asyncio.run(n.notify("device_offline", "x", "y")) == {} and calls == []
     asyncio.run(n.notify("device_offline", "x", "y", force=True))
     assert calls == [1]
+
+
+def test_weekly_report_mail(tmp_path):
+    e = _engine(tmp_path)
+    e.db.execute("INSERT INTO daily (day, pv_wh, load_wh, import_wh, export_wh) VALUES ('2026-12-09', 8000, 6000, 1000, 3000)")
+    sent = []
+
+    async def notify(rule, subject, text, **extra):
+        sent.append((rule, subject, text, extra))
+
+    e.notifier.notify = notify
+    asyncio.run(e._weekly_report("2026-12-13"))
+    rule, subject, text, extra = sent[0]
+    assert rule == "weekly_report" and subject == "Wochenbilanz 7.–13. Dezember 2026" and extra["tag"] == "Bericht"
+    assert "8,0" in text and "8,0" in extra["html"] and ">Mi<" in extra["html"]

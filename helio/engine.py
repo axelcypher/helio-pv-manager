@@ -9,7 +9,7 @@ import json
 import logging
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from .config import Config
@@ -21,6 +21,7 @@ import httpx
 
 from .analysis import CHANNEL_DAYS, Analysis, NoPlanes, ChannelRecorder, _meta_get, _meta_put, _short_error, fetch_expected, fetch_forecast, has_location, plane_key
 from .energy import Accumulator
+from .mail import report_html, week_label
 from .notify import Notifier
 from .prices import fetch_prices, household_ct
 from .settings import Settings
@@ -1231,8 +1232,8 @@ class Engine:
             try:
                 now = datetime.now(self.zone)
                 day = now.date().isoformat()
-                if now.hour == 21 and now.minute >= 30 and await asyncio.to_thread(self._guarded, self._once_per_day, "notified:daily_summary", day):
-                    await self._daily_summary(day)
+                if now.weekday() == 6 and now.hour == 21 and now.minute >= 30 and await asyncio.to_thread(self._guarded, self._once_per_day, "notified:weekly_report", day):
+                    await self._weekly_report(day)
                 if now.hour == 3 and now.minute < 2:
                     await asyncio.to_thread(self._guarded, self.retention)
                 soc = (self.live or {}).get("soc")
@@ -1243,14 +1244,19 @@ class Engine:
             except Exception:
                 log.exception("Tagesaufgaben fehlgeschlagen")
 
-    async def _daily_summary(self, day: str) -> None:
-        t = await asyncio.to_thread(self.today_totals)
+    async def _weekly_report(self, sunday: str) -> None:
+        monday = (date.fromisoformat(sunday) - timedelta(days=6)).isoformat()
+        w = await asyncio.to_thread(self.stats.week, monday)
+        t = {**w["totals"], **w["kpi"], "pv_peak_w": w["peak_w"]}
+        days = [(b["label"], (b.get("pv_wh") or 0) / 1000) for b in w["buckets"]]
+        period = week_label(monday)
         text = (
-            f"Erzeugung {de(t['pv_wh'] / 1000)} kWh, Verbrauch {de(t['load_wh'] / 1000)} kWh, "
+            f"{period}: Erzeugung {de(t['pv_wh'] / 1000)} kWh, Verbrauch {de(t['load_wh'] / 1000)} kWh, "
             f"Netzbezug {de(t['import_wh'] / 1000)} kWh, Einspeisung {de(t['export_wh'] / 1000)} kWh, "
             f"Auto {de(t['ev_wh'] / 1000)} kWh. Autarkie {((t.get('autarky_rate') or 0) * 100):.0f} %."
         )
-        await self.notifier.notify("daily_summary", f"Tagesbilanz {day}", text)
+        html = report_html(period, t, w["finance"], self.config.public_url, days)
+        await self.notifier.notify("weekly_report", f"Wochenbilanz {period}", text, html=html, tag="Bericht")
 
     def retention(self) -> dict[str, int]:
         r = self.settings.get("retention")

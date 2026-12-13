@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import bisect
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -14,6 +14,7 @@ from .gaps import incomplete_estimate
 from .prices import household_ct
 from .timeutil import BUCKET, day_bounds
 
+WEEKDAYS_SHORT = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
 
 
@@ -312,6 +313,10 @@ class Stats:
             return day_bounds(f"{y}-{m:02d}-01", self.zone)[0], day_bounds(f"{y + (m == 12)}-{(m % 12) + 1:02d}-01", self.zone)[0]
         y = int(key)
         return day_bounds(f"{y}-01-01", self.zone)[0], day_bounds(f"{y + 1}-01-01", self.zone)[0]
+
+    def week(self, monday: str) -> dict[str, Any]:
+        nxt = (date.fromisoformat(monday) + timedelta(days=7)).isoformat()
+        return {"period": "week", "key": monday, **self._range(monday, nxt, "day", lambda k: WEEKDAYS_SHORT[date.fromisoformat(k).weekday()])}
 
     def month(self, month: str) -> dict[str, Any]:
         y, m = map(int, month.split("-"))

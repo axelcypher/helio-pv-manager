@@ -4,6 +4,16 @@ Alle nennenswerten Änderungen an Helio. Format nach [Keep a Changelog](https://
 Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images tragen den Tag
 `sha-<commit>`.
 
+## 2026-12-13
+
+### Geändert
+
+- **Wochenbericht statt Tageszusammenfassung:** sonntags um 21:30 kommt eine gestaltete
+  HTML-Mail mit der Bilanz Montag bis Sonntag (Erzeugung, Erzeugung pro Tag, wohin der
+  Solarstrom ging, woher der Strom kam, Einzelwerte, Euro). Hell und dunkel, Betreff beginnt
+  mit „[Bericht]“, der Link kommt aus `HELIO_PUBLIC_URL`. Discord und Telegram bekommen
+  weiter einen kurzen Text. Die Regel heißt jetzt „Wochenbericht“ und ist standardmäßig an.
+
 ## 2026-12-08
 
 ### Geändert

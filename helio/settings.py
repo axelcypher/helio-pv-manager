@@ -143,7 +143,7 @@ def defaults(config: Config) -> dict[str, Any]:
                 "device_offline": True,
                 "device_error": True,
                 "control_fallback": True,
-                "daily_summary": False,
+                "weekly_report": True,
             },
         },
         "retention": {"samples_days": 0, "events_days": 730},
