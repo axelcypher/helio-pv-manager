@@ -14,14 +14,13 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE_NAME: ${{ github.repository_owner }}/helio
   NODE_OPTIONS: --use-system-ca
 
 jobs:
   test:
     name: Tests
-    # private repo: self-hosted runners when the switch says so, else GitHub's
-    runs-on: ${{ vars.CI_RUNNER == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -43,9 +42,7 @@ jobs:
   build:
     name: Build container image
     needs: test
-    runs-on: ${{ vars.CI_RUNNER == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
-    outputs:
-      tag: ${{ steps.tag.outputs.tag }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
@@ -54,14 +51,14 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1 # v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Image metadata
         id: meta
-        uses: docker/metadata-action@9ec57ed1fcdbf14dcef7dfbe97b2010124a938b7 # v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
@@ -70,7 +67,7 @@ jobs:
             type=raw,value=sha-${{ github.sha }}
             type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Build and push
-        uses: docker/build-push-action@f2a1d5e99d037542a71f64918e516c093c6f3fc4 # v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: ${{ github.event_name != 'pull_request' }}
@@ -78,36 +75,3 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Export image tag
-        id: tag
-        if: github.event_name != 'pull_request'
-        run: echo "tag=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-
-  update-deployment-repository:
-    name: Update image tag in the deployment repository
-    needs: build
-    # optional: set HELIO_DEPLOY_REPOSITORY (e.g. owner/gitops),
-    # HELIO_DEPLOY_ENV_FILE and the secret HELIO_DEPLOY_TOKEN
-    if: ${{ github.event_name != 'pull_request' && vars.HELIO_DEPLOY_REPOSITORY != '' && github.ref == 'refs/heads/main' }}
-    runs-on: ${{ vars.CI_RUNNER == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
-    permissions:
-      contents: read
-    env:
-      TARGET_REPOSITORY: ${{ vars.HELIO_DEPLOY_REPOSITORY }}
-      TARGET_ENV_FILE: ${{ vars.HELIO_DEPLOY_ENV_FILE || 'apps/docker/helio/prod.env' }}
-      TAG: ${{ needs.build.outputs.tag }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: ${{ env.TARGET_REPOSITORY }}
-          token: ${{ secrets.HELIO_DEPLOY_TOKEN }}
-          path: deploy
-      - name: Bump HELIO_IMAGE_VERSION
-        working-directory: deploy
-        run: |
-          sed -i "s/^HELIO_IMAGE_VERSION=.*/HELIO_IMAGE_VERSION=${TAG}/" "$TARGET_ENV_FILE"
-          git diff --quiet && exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore(helio): image ${TAG}"
-          git push

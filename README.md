@@ -99,8 +99,8 @@ OBD-Adapter [helio-obd](#auto-akkustand-helio-obd)):
 
 ## Auto-Akkustand (helio-obd)
 
-Den Akkustand des Autos liefert der selbstgebaute OBD-Adapter **helio-obd** (Repository
-`helio-obd`: ESP32 + CAN-Transceiver am OBD-Port, Firmware, Verdrahtung und API dort).
+Den Akkustand des Autos liefert der selbstgebaute OBD-Adapter **helio-obd** (eigenes, nicht
+veröffentlichtes Projekt: ESP32 + CAN-Transceiver am OBD-Port).
 Helio bindet ihn als Gerätetyp `helio_obd` an (`helio/devices.py`, Klasse `HelioObd`):
 
 - **Nur lesend.** Helio fragt `GET http://<host>:<port>/api/state` ab und schreibt nie etwas an
@@ -319,7 +319,7 @@ genau eine ist **Leader** und misst, bucht und steuert (`helio/cluster.py`):
   `/health` meldet zusätzlich, ob gemessen wird, und die Rolle der Instanz.
 - Alle Replikas brauchen denselben `SECRET_KEY` (der Login ist ein signiertes Cookie).
 
-**Vor dem Einschalten der Steuerung im Cluster** (`HELIO_CONTROL=true`, heute aus):
+**Vor dem Einschalten der Steuerung im Cluster** (`HELIO_CONTROL=true`):
 Registermap der Wallbox verifizieren; `dataDurability` (`preferred`/`required`) bzw. drei Instanzen
 entscheiden; `HELIO_FENCE_SYNC_STANDBY` gegen einen echten CNPG-Failover und eine Isolationsübung
 testen; restliche Datenbankaufrufe auf dem Event-Loop entfernen (das Zeitbudget eines Schreibzugriffs,
@@ -349,3 +349,8 @@ schon befüllte Datenbank gedacht.
 Ihre SQLite-Datei bleibt als Sicherung liegen.
 
 Tests gegen Postgres: `HELIO_TEST_PG=postgresql://… python -m pytest`.
+
+## Lizenz
+
+[MIT](LICENSE). Die mitgelieferte Schrift und die verwendeten Bibliotheken stehen unter eigenen
+Lizenzen, siehe [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
