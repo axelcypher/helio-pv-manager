@@ -211,6 +211,8 @@ def target_current(snap: dict[str, Any], conf: dict[str, Any], st: ControlState,
         )
     # pv only, with start/stop delays against clouds
     charging = st.phase == "charging"
+    if charging:
+        st.dip_since = None  # a dip from before the charge must not cut the stop delay short
     if amps >= min_a:
         st.deficit_since = None
         if charging:
@@ -439,6 +441,8 @@ class ChargeController:
         try:
             await self._wallbox_tick(snap, conf, now)
         except Exception as exc:
+            if self.state.phase == "waiting" and self.state.dip_since is None:
+                self.state.dip_since = now  # a failed round counts as a dip, like an unreachable wallbox
             self.state.phase, self.state.reason = "fallback", f"Schreiben fehlgeschlagen: {exc}"
             self.state.timeout_set = False
             log.warning("Ladesteuerung (Wallbox): %s", exc)

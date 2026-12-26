@@ -11,7 +11,9 @@ Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images 
 - **„Nur Sonnenstrom“ startet auch, wenn ein Gerät im Haus taktet:** Ein Herd oder Backofen, der
   alle paar Sekunden an- und ausgeht, setzte die Wartezeit vor dem Start jedes Mal zurück, das
   Auto lud trotz Überschuss nie. Einbrüche bis 30 Sekunden halten die Wartezeit jetzt nur an
-  (zusammen höchstens die halbe Wartezeit).
+  (zusammen höchstens die halbe Wartezeit). Eine nicht
+  erreichbare Wallbox zählt als Einbruch. Nach „Aus“, einem Wallbox-Test oder entzogenem
+  Schreibzugriff beginnt die Wartezeit neu.
 
 ## 2026-12-13
 

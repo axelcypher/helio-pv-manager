@@ -133,6 +133,50 @@ def test_wallbox_back_during_a_deficit_needs_the_full_delay():
     asyncio.run(main())
 
 
+def _ticks(ctl, conf, steps):
+    """Runs (time, mode, PV) steps through the control loop, wallbox plugged in unless PV is None."""
+    async def main():
+        phases = []
+        for t, mode, pv in steps:
+            conf["mode"] = mode
+            wb = {} if pv is None else {"wallbox": {"plugged": True, "comm_timeout_s": 120}}
+            await ctl.tick(snap(pv or 0, 400, **wb), now=t)
+            phases.append(ctl.state.phase)
+        return phases
+
+    return asyncio.run(main())
+
+
+def test_dip_before_a_charge_does_not_cut_the_stop_delay():
+    conf = dict(CONF)
+    ctl = ChargeController(lambda: conf)
+    ctl.wallbox = FakeWallbox()
+    steps = [(t, "pv", 5200) for t in range(0, 60, 5)] + [(60, "pv", 500), (65, "now", 500), (70, "now", 500)]
+    phases = _ticks(ctl, conf, steps + [(t, "pv", 500) for t in range(75, 200, 5)])
+    assert phases[-25:] == ["charging"] * 25
+
+
+def test_failed_write_while_waiting_counts_as_a_dip():
+    class Failing(FakeWallbox):
+        fail = False
+
+        async def set_current_limit(self, a):
+            if self.fail:
+                raise OSError("Schreibfehler")
+
+    # a short failure halts the delay; a failure followed by an hour offline restarts it
+    for gap, expected in ((5, "charging"), (3600, "waiting")):
+        conf = {**CONF, "heartbeat_s": 0}
+        ctl = ChargeController(lambda c=conf: c)
+        ctl.wallbox = wb = Failing()
+        _ticks(ctl, conf, [(t, "pv", 5200) for t in range(0, 105, 5)])
+        wb.fail = True
+        assert _ticks(ctl, conf, [(105, "pv", 5200)]) == ["fallback"]
+        wb.fail = False
+        back = 105 + gap
+        assert _ticks(ctl, conf, [(back - 1, "pv", None)] + [(back + t, "pv", 5200) for t in (0, 5, 10, 15, 20)])[-1] == expected
+
+
 def test_modes():
     st = ControlState()
     assert target_current(snap(0, 500), {**CONF, "mode": "now"}, st, 0)[0] == 16
