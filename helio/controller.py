@@ -60,6 +60,10 @@ SAFE_TIMEOUT_S = 65535  # longest ABB communication timeout, used until the test
 CAR_SOC_SKEW_S = 120
 # the wallbox unreachable this long: an unplug may have gone unnoticed, the car rules start afresh
 CAR_FORGET_OFFLINE_S = 120
+# a cycling appliance (oven, hob) takes the surplus away for seconds at a time: a dip up to this
+# long only halts the start delay, a longer one restarts it. So do dips that add up to more than
+# half the delay: then there is no real surplus
+START_DIP_S = 30
 
 
 def de(value: float, digits: int = 1) -> str:
@@ -114,6 +118,8 @@ class ControlState:
     timeout_set: bool = False
     surplus_since: float | None = None
     deficit_since: float | None = None
+    dip_since: float | None = None  # short dip of the surplus during the start delay
+    dip_total: float = 0.0  # all dips of this start delay, s
     storage_hold: bool = False
     test: dict[str, Any] | None = None
     mismatch_count: int = 0
@@ -133,6 +139,11 @@ class ControlState:
     unreachable_since: float | None = None
     ev_w: float = 0.0
     car: dict[str, Any] | None = None
+
+    def forget_start(self) -> None:
+        """The start delay begins afresh."""
+        self.surplus_since = self.dip_since = None
+        self.dip_total = 0.0
 
     def forget_car(self) -> None:
         """A new plug-in (or one Helio may have missed): decide the car rules afresh."""
@@ -188,11 +199,13 @@ def target_current(snap: dict[str, Any], conf: dict[str, Any], st: ControlState,
     st.available_w = available
     amps = math.floor(available / per_amp) if per_amp else 0
     if mode == "off":
+        st.forget_start()
         return 0.0, "paused", "Laden ausgeschaltet"
     if mode == "now":
         return max_a, "charging", "Sofortladen"
     if mode == "minpv":
-        st.surplus_since = st.deficit_since = None
+        st.forget_start()
+        st.deficit_since = None
         return float(max(min_a, min(max_a, amps))), "charging", (
             f"Mindeststrom + {max(0, amps - min_a):.0f} A PV" if amps > min_a else "Mindeststrom"
         )
@@ -202,13 +215,28 @@ def target_current(snap: dict[str, Any], conf: dict[str, Any], st: ControlState,
         st.deficit_since = None
         if charging:
             return float(min(max_a, amps)), "charging", f"PV-Überschuss {available:.0f} W"
+        if st.dip_since is not None and st.surplus_since is not None:
+            dip = now - st.dip_since
+            st.dip_total += dip
+            if dip > START_DIP_S or st.dip_total > conf["start_delay_s"] / 2:
+                st.forget_start()
+            else:
+                st.surplus_since += dip  # the dip itself does not count as waiting time
+        st.dip_since = None
         if st.surplus_since is None:
+            st.forget_start()
             st.surplus_since = now
         waited = now - st.surplus_since
         if waited >= conf["start_delay_s"]:
             return float(min(max_a, amps)), "charging", f"PV-Überschuss {available:.0f} W"
         return 0.0, "waiting", f"Überschuss reicht, Start in {conf['start_delay_s'] - waited:.0f} s"
-    st.surplus_since = None
+    # only a delay that is running can be halted, not one left from before a charge
+    if st.surplus_since is not None and (st.phase == "waiting" or st.dip_since is not None):
+        if st.dip_since is None:
+            st.dip_since = now
+        if now - st.dip_since <= START_DIP_S:
+            return 0.0, "waiting", "Gerade zu wenig Sonne übrig, der Start verschiebt sich kurz"
+    st.forget_start()
     if charging:
         if st.deficit_since is None:
             st.deficit_since = now
@@ -427,6 +455,7 @@ class ChargeController:
         wb_values = snap.get("wallbox")
         if not self.wallbox_writable():
             st.forget_car()  # an unplug in the meantime would go unnoticed
+            st.forget_start()
             st.phase = "disabled"
             if not self.enabled:
                 st.reason = "Steuerung deaktiviert (nur Anzeige)"
@@ -437,6 +466,7 @@ class ChargeController:
             return
         if st.test is not None or now < self.silence_wallbox_until:
             st.forget_car()
+            st.forget_start()
             st.phase = "test"
             return
         if not wb_values:
@@ -445,6 +475,8 @@ class ChargeController:
                 st.unreachable_since = now
             elif now - st.unreachable_since > CAR_FORGET_OFFLINE_S:
                 st.forget_car()
+            if st.phase == "waiting" and st.dip_since is None:
+                st.dip_since = now  # the surplus of that time is unknown: it counts as a dip
             st.phase, st.reason = "fallback", "Wallbox nicht erreichbar"
             st.timeout_set = False
             return
@@ -469,7 +501,8 @@ class ChargeController:
         rule = None
         if not wb_values.get("plugged"):
             target, phase, reason = float(conf["fallback_a"]), "idle", "Kein Fahrzeug, Rückfallstrom gesetzt"
-            st.surplus_since = st.deficit_since = None
+            st.forget_start()
+            st.deficit_since = None
             st.forget_car()
         else:
             session = wb_values.get("session_wh")
@@ -519,10 +552,12 @@ class ChargeController:
         name = (car or {}).get("name") or "Das Auto"
         soc_txt = f"{'ca. ' if (car or {}).get('soc_estimated') else ''}{float(car['soc']):.0f} %" if valid and car else None
         if rule == "target":
-            st.surplus_since = st.deficit_since = None
+            st.forget_start()
+            st.deficit_since = None
             return 0.0, "paused", f"Ziel erreicht: {name} hat {soc_txt or 'das Ziel'} (laden bis {float(conf['car_target_soc']):.0f} %)", rule
         if rule == "min":
-            st.surplus_since = st.deficit_since = None
+            st.forget_start()
+            st.deficit_since = None
             return float(conf["max_a"]), "charging", f"Unter dem Mindest-Akkustand: lädt voll bis {float(conf['car_min_soc']):.0f} % ({name} hat {soc_txt or 'zu wenig'})", rule
         amps, phase, reason = target_current(snap, conf, st, now)
         return amps, phase, reason, None

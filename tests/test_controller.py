@@ -40,6 +40,99 @@ def test_pv_mode_start_and_stop_delays():
     assert a == 0 and phase == "paused"
 
 
+def _run_pv(st, loads, step=5, start=0):
+    """Polls every 5 s with 5200 W PV and the given house loads; the time charging starts, or None."""
+    for i, load in enumerate(loads):
+        now = start + i * step
+        a, st.phase, _ = target_current(snap(5200, load), CONF, st, now)
+        if a:
+            return now
+    return None
+
+
+def test_cycling_appliance_only_halts_the_start_delay():
+    # an oven: 40 s of surplus (4800 W), then 10 s without (2500 W); needs 4140 W
+    st = ControlState()
+    started = _run_pv(st, ([400] * 8 + [2700] * 2) * 10)
+    assert started == 150  # 120 s of surplus plus three dips of 10 s
+
+
+def test_no_start_during_a_dip():
+    st = ControlState()
+    _run_pv(st, [400] * 24)  # 0..115 s
+    a, phase, reason = target_current(snap(5200, 2700), CONF, st, 120)
+    assert a == 0 and phase == "waiting" and "verschiebt sich" in reason
+
+
+def test_longer_dip_restarts_the_start_delay():
+    st = ControlState()
+    assert _run_pv(st, [400] * 10 + [2700] * 8) is None  # 40 s without surplus
+    assert st.surplus_since is None and st.dip_since is None and st.phase == "paused"
+    assert _run_pv(st, [400] * 40, start=90) == 210
+
+
+def test_mostly_missing_surplus_never_starts():
+    # 5 s of surplus, then 30 s without: the dips add up
+    assert _run_pv(ControlState(), ([400] + [4700] * 6) * 200) is None
+
+
+def test_gap_during_a_dip_restarts_the_start_delay():
+    # "Aus" for an hour, or the wallbox offline: the surplus of that time is unknown
+    st = ControlState()
+    _run_pv(st, [400] * 20 + [2700])
+    assert target_current(snap(5200, 400), CONF, st, 3700)[:2] == (0.0, "waiting")
+    target_current(snap(5200, 400), {**CONF, "mode": "off"}, st, 3790)
+    assert target_current(snap(5200, 400), CONF, st, 7400)[:2] == (0.0, "waiting")
+
+
+def test_wallbox_offline_restarts_the_start_delay():
+    async def main():
+        ctl = ChargeController(lambda: CONF)
+        ctl.wallbox = FakeWallbox()
+        wb = {"plugged": True, "comm_timeout_s": 120}
+        for t in range(0, 100, 5):
+            await ctl.tick(snap(5200, 400, wallbox=wb), now=t)
+        for t in range(100, 150, 5):
+            await ctl.tick(snap(5200, 400), now=t)
+        await ctl.tick(snap(5200, 400, wallbox=wb), now=150)
+        assert ctl.state.phase == "waiting"
+
+    asyncio.run(main())
+
+
+def test_wallbox_offline_while_charging_goes_on_without_a_new_delay():
+    async def main():
+        ctl = ChargeController(lambda: CONF)
+        ctl.wallbox = FakeWallbox()
+        wb = {"plugged": True, "comm_timeout_s": 120}
+        for t in range(0, 130, 5):
+            await ctl.tick(snap(5200, 400, wallbox=wb), now=t)
+        assert ctl.state.phase == "charging"
+        for t in range(130, 190, 5):
+            await ctl.tick(snap(5200, 400), now=t)
+        await ctl.tick(snap(5200, 400, wallbox=wb), now=190)
+        assert ctl.state.phase == "charging"
+
+    asyncio.run(main())
+
+
+def test_wallbox_back_during_a_deficit_needs_the_full_delay():
+    async def main():
+        ctl = ChargeController(lambda: CONF)
+        ctl.wallbox = FakeWallbox()
+        wb = {"plugged": True, "comm_timeout_s": 120}
+        for t in range(0, 200, 5):
+            await ctl.tick(snap(5200, 400, wallbox=wb), now=t)
+        assert ctl.state.phase == "charging"
+        await ctl.tick(snap(5200, 400), now=200)
+        await ctl.tick(snap(500, 400, wallbox=wb), now=205)
+        assert ctl.state.phase == "paused"
+        await ctl.tick(snap(5200, 400, wallbox=wb), now=210)
+        assert ctl.state.phase == "waiting"
+
+    asyncio.run(main())
+
+
 def test_modes():
     st = ControlState()
     assert target_current(snap(0, 500), {**CONF, "mode": "now"}, st, 0)[0] == 16

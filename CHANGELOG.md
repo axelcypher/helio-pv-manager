@@ -4,6 +4,15 @@ Alle nennenswerten Änderungen an Helio. Format nach [Keep a Changelog](https://
 Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images tragen den Tag
 `sha-<commit>`.
 
+## 2026-12-26
+
+### Behoben
+
+- **„Nur Sonnenstrom“ startet auch, wenn ein Gerät im Haus taktet:** Ein Herd oder Backofen, der
+  alle paar Sekunden an- und ausgeht, setzte die Wartezeit vor dem Start jedes Mal zurück, das
+  Auto lud trotz Überschuss nie. Einbrüche bis 30 Sekunden halten die Wartezeit jetzt nur an
+  (zusammen höchstens die halbe Wartezeit).
+
 ## 2026-12-13
 
 ### Geändert
