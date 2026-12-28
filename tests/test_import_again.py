@@ -133,7 +133,6 @@ def test_quarter_hours_replace_the_daily_value_of_a_whole_day():
     assert days(db) == {"2026-06-14": (42500, 2300, "import"), "2026-06-15": expected_day("2026-06-15"), "2026-06-16": (39000, 1900, "import")}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-1: ein Intervall-Export überschreibt den importierten Tageswert auch dann, wenn er nur einen Teil des Tages enthält")
 def test_a_part_of_a_day_does_not_replace_its_daily_value():
     db = Database(":memory:")
     run_import(db, DAILY, "tage.csv", BERLIN)
