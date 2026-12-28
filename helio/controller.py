@@ -41,6 +41,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from .cluster import NotLeader
 from .db import Database
 from .devices import AbbTerraAC, SmaStorage
 
@@ -64,6 +65,15 @@ CAR_FORGET_OFFLINE_S = 120
 # long only halts the start delay, a longer one restarts it. So do dips that add up to more than
 # half the delay: then there is no real surplus
 START_DIP_S = 30
+# a car that was charging goes on after an outage of the wallbox (or a failed write) up to this long
+RESUME_S = 60
+# the wallbox takes no setpoint for this long: tell the owner
+WRITE_FAIL_REPORT_S = 150
+# "mindestens" charges from the grid, so it needs a recent state of charge: the adapter reports
+# every few seconds to minutes while the car charges
+CAR_SOC_MAX_AGE_S = 15 * 60
+# after a charge ended the battery must be this far above its limits before the next one starts
+RESTART_SOC_MARGIN = 5.0
 
 
 def de(value: float, digits: int = 1) -> str:
@@ -120,6 +130,8 @@ class ControlState:
     deficit_since: float | None = None
     dip_since: float | None = None  # short dip of the surplus during the start delay
     dip_total: float = 0.0  # all dips of this start delay, s
+    resume_since: float | None = None  # when an outage interrupted a charge
+    charge_ended: bool = False  # the surplus ended a charge; the next one needs RESTART_SOC_MARGIN
     storage_hold: bool = False
     test: dict[str, Any] | None = None
     mismatch_count: int = 0
@@ -149,7 +161,8 @@ class ControlState:
         """A new plug-in (or one Helio may have missed): decide the car rules afresh."""
         self.plugged_since = self.car_target_reached = self.car_marked = self.session_wh = self.car = None
         self.car_candidate = None
-        self.car_min_active = self.car_min_done = False
+        self.car_min_active = self.car_min_done = self.charge_ended = False
+        self.resume_since = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -177,15 +190,16 @@ def battery_allowed(soc: float | None, conf: dict[str, Any], holding: bool = Fal
     return bool(conf["battery_for_car"]) and soc is not None and soc > float(conf["battery_min_soc"]) + margin
 
 
-def surplus_for_car(snap: dict[str, Any], conf: dict[str, Any]) -> float:
+def surplus_for_car(snap: dict[str, Any], conf: dict[str, Any], soc_margin: float = 0.0) -> float:
     """Power the car may use, W: PV minus the house, minus what the battery should get
-    first, plus what the battery may give to the car."""
+    first, plus what the battery may give to the car. soc_margin: how far above its limits
+    the battery must be (never more than full)."""
     house = max(0.0, snap["load_w"] - snap["ev_w"])
     available = snap["pv_w"] - house
     soc = snap.get("soc")
-    if soc is not None and soc < conf["battery_priority_soc"]:
+    if soc is not None and soc < max(conf["battery_priority_soc"], min(100.0, conf["battery_priority_soc"] + soc_margin)):
         available -= conf["bat_max_charge_w"]
-    if battery_allowed(soc, conf):
+    if battery_allowed(soc, conf) and (soc >= 100 or soc >= float(conf["battery_min_soc"]) + soc_margin):
         available += conf["bat_max_discharge_w"]
     return available
 
@@ -195,7 +209,9 @@ def target_current(snap: dict[str, Any], conf: dict[str, Any], st: ControlState,
     mode = conf["mode"]
     min_a, max_a = float(conf["min_a"]), float(conf["max_a"])
     per_amp = conf["voltage"] * conf["phases"]
-    available = surplus_for_car(snap, conf)
+    if st.phase == "charging":
+        st.charge_ended = False
+    available = surplus_for_car(snap, conf, RESTART_SOC_MARGIN if st.charge_ended else 0.0)
     st.available_w = available
     amps = math.floor(available / per_amp) if per_amp else 0
     if mode == "off":
@@ -211,6 +227,10 @@ def target_current(snap: dict[str, Any], conf: dict[str, Any], st: ControlState,
         )
     # pv only, with start/stop delays against clouds
     charging = st.phase == "charging"
+    if st.phase == "fallback" and st.resume_since is not None and 0 <= now - st.resume_since <= RESUME_S:
+        # back after a short outage: no new start delay, and a running stop delay goes on. Too
+        # little sun that shows only now has lasted for an unknown time: that pauses at once
+        charging = amps >= min_a or st.deficit_since is not None
     if charging:
         st.dip_since = None  # a dip from before the charge must not cut the stop delay short
     if amps >= min_a:
@@ -245,6 +265,8 @@ def target_current(snap: dict[str, Any], conf: dict[str, Any], st: ControlState,
         waited = now - st.deficit_since
         if waited < conf["stop_delay_s"]:
             return min_a, "charging", f"Überschuss zu gering, Pause in {conf['stop_delay_s'] - waited:.0f} s"
+    if charging or st.resume_since is not None:
+        st.charge_ended = True
     need = min_a * per_amp
     return 0.0, "paused", f"Warte auf PV-Überschuss ({max(0, available):.0f} von {need:.0f} W)"
 
@@ -323,8 +345,8 @@ def car_rule(car: dict[str, Any] | None, conf: dict[str, Any], st: ControlState,
         return "target"
     if minimum <= 0:
         st.car_min_active = st.car_min_done = False
-    elif soc is None:
-        st.car_min_active = False  # without a valid value the mode decides
+    elif soc is None or (now is not None and now - car["soc_time"] > CAR_SOC_MAX_AGE_S):
+        st.car_min_active = False  # without a valid, recent value the mode decides
     else:
         if st.car_min_active and soc >= minimum:
             st.car_min_active, st.car_min_done = False, True
@@ -353,6 +375,8 @@ class ChargeController:
         self.silence_wallbox_until = 0.0  # fallback test: no traffic to the wallbox
         self.timeout_mismatch = 0
         self.fallback_mismatch = 0
+        self.write_failing_since: float | None = None
+        self.write_failure_told = False
         self.hold_written_at = 0.0
         self.hold_ineffective = False
         self.hold_discharge_ticks = 0
@@ -443,9 +467,11 @@ class ChargeController:
         except Exception as exc:
             if self.state.phase == "waiting" and self.state.dip_since is None:
                 self.state.dip_since = now  # a failed round counts as a dip, like an unreachable wallbox
+            self._interrupted(now)
             self.state.phase, self.state.reason = "fallback", f"Schreiben fehlgeschlagen: {exc}"
             self.state.timeout_set = False
             log.warning("Ladesteuerung (Wallbox): %s", exc)
+            await self._write_failed(exc, now, "Ladestrom-Vorgaben")
         try:
             await self._storage(snap, conf, now)
             if not self.hold_ineffective:
@@ -453,6 +479,28 @@ class ChargeController:
         except Exception as exc:
             self.state.storage_error = str(exc)
             log.warning("Ladesteuerung (Speicher): %s", exc)
+
+    def _interrupted(self, now: float) -> None:
+        """An outage while the car charges: the first round of it counts."""
+        if self.state.phase == "charging" and self.state.resume_since is None:
+            self.state.resume_since = now
+
+    async def _write_failed(self, exc: Exception, now: float, what: str) -> None:
+        """Reports a wallbox that answers but takes no setpoint, once per outage."""
+        if isinstance(exc.__cause__, NotLeader):
+            return  # blocked by Helio's own cluster, not refused by the wallbox
+        if self.write_failing_since is None or now < self.write_failing_since:
+            self.write_failing_since = now
+        if self.write_failure_told or now - self.write_failing_since < WRITE_FAIL_REPORT_S:
+            return
+        self.write_failure_told = True
+        await self._safe_event("warning", "control_fallback", f"Wallbox nimmt seit über {WRITE_FAIL_REPORT_S // 60} Minuten keine {what} von Helio an")
+
+    async def _write_worked(self) -> None:
+        self.write_failing_since = None
+        if self.write_failure_told:
+            self.write_failure_told = False
+            await self._safe_event("info", "control_fallback", "Wallbox nimmt wieder Vorgaben an")
 
     async def _wallbox_tick(self, snap: dict[str, Any], conf: dict[str, Any], now: float) -> None:
         st = self.state
@@ -481,10 +529,12 @@ class ChargeController:
                 st.forget_car()
             if st.phase == "waiting" and st.dip_since is None:
                 st.dip_since = now  # the surplus of that time is unknown: it counts as a dip
+            self._interrupted(now)
             st.phase, st.reason = "fallback", "Wallbox nicht erreichbar"
             st.timeout_set = False
             return
         st.unreachable_since = None
+        timeout_error: Exception | None = None
         timeout = effective_timeout(conf, self.wallbox_identity())
         readback = wb_values.get("comm_timeout_s")
         if not st.timeout_set and readback is not None:
@@ -493,8 +543,13 @@ class ChargeController:
         self.timeout_mismatch = self.timeout_mismatch + 1 if differs else 0
         if not st.timeout_set or (differs and self.timeout_mismatch <= 3):
             # a charger that keeps reporting another value is not rewritten every poll
-            await self.wallbox.set_comm_timeout(timeout)
-            st.timeout_set = True
+            try:
+                await self.wallbox.set_comm_timeout(timeout)
+                st.timeout_set = True
+            except Exception as exc:  # noqa: BLE001 - never at the cost of the current itself
+                st.timeout_set = False  # again next round
+                timeout_error = exc
+                log.warning("Timeout der Wallbox nicht geschrieben: %s", exc)
             if self.timeout_mismatch == 3:
                 log.warning("Wallbox meldet dauerhaft Timeout %s statt %s s; kein weiteres Schreiben", readback, timeout)
         try:
@@ -534,7 +589,11 @@ class ChargeController:
         if target != st.written_a or now - st.last_write >= conf["heartbeat_s"]:
             await self.wallbox.set_current_limit(target)
             st.written_a, st.last_write = target, now
-        st.target_a, st.phase, st.reason = target, phase, reason
+            if timeout_error is None:
+                await self._write_worked()
+        st.target_a, st.phase, st.reason, st.resume_since = target, phase, reason, None
+        if timeout_error is not None:
+            await self._write_failed(timeout_error, now, "Timeout-Vorgabe")
 
     def _car_or_mode(self, snap: dict[str, Any], conf: dict[str, Any], now: float) -> tuple[float, str, str, str | None]:
         """Target current with the car rules on top of the mode. "Aus" stays off."""

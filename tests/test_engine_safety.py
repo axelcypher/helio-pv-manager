@@ -331,7 +331,6 @@ def test_a_notice_the_database_did_not_take_comes_in_the_next_round(plant, lost)
     asyncio.run(main())
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-16: derselbe Fehlercode der Wallbox wird nur beim ersten Mal gemeldet")
 def test_a_fault_of_the_wallbox_is_reported_every_time_it_comes_back(plant):
     async def main():
         eng = plant()

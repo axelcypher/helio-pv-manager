@@ -144,7 +144,6 @@ def test_the_weekly_report_is_tried_again(engine, internet, monkeypatch):
 
 
 # --- the log ----------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-18: Telegram-Token und Discord-Webhook stehen im Klartext im Log")
 def test_no_secret_is_written_to_the_log(tmp_path):
     """The logging as `python -m helio` sets it up, and one message over every channel."""
     script = f"""

@@ -388,7 +388,8 @@ def day_source(sources: set[str]) -> str:
 def refresh_day(db: Database, day: str, zone: ZoneInfo, peak_pv: float | None = None) -> None:
     """Recompute a daily row from its five-minute rows. Days that only exist as imported
     daily values (no five-minute rows) are left alone; an imported daily value is kept until
-    the five-minute rows cover (nearly) the whole day, e.g. on the day of commissioning."""
+    the five-minute rows, measured or imported, cover (nearly) the whole day, e.g. on the day of
+    commissioning."""
     start, end = day_bounds(day, zone)
     sums = db.one(
         f"SELECT COUNT(*) AS n, {', '.join(f'COALESCE(SUM({f}),0) AS {f}' for f in ENERGY_FIELDS)}, "
@@ -400,11 +401,16 @@ def refresh_day(db: Database, day: str, zone: ZoneInfo, peak_pv: float | None = 
         return
     sources = set((sums["sources"] or "live").split(","))
     source = day_source(sources)
-    current = db.one("SELECT source FROM daily WHERE day=?", (day,))
+    current = db.one("SELECT * FROM daily WHERE day=?", (day,))
     if current and current["source"] in ("import", "import_month") and source != "import":
         # an imported daily value stays until measured rows cover (nearly) the whole day;
         # estimated rows never replace it
         if sums["n"] < 0.95 * (end - start) / BUCKET or ESTIMATE in sources:
+            return
+    elif current and source == "import" and sums["n"] < 0.95 * (end - start) / BUCKET:
+        # so does it when a finer export covers only a part of the day: that part has less
+        # energy than the day. Parts imported one after the other only ever add up
+        if any(sums[f] < (current[f] or 0) - 1 for f in ENERGY_FIELDS):
             return
     peak = max(filter(None, (sums["pv_peak_w"], peak_pv)), default=None)
     existing = db.one("SELECT pv_peak_w FROM daily WHERE day=?", (day,))

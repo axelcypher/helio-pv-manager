@@ -53,7 +53,8 @@ OBD-Adapter [helio-obd](#auto-akkustand-helio-obd)):
   die Wallbox lud mit über 500 W). `at_wallbox` allein ist nur eine Schätzung; ein wach in der
   Einfahrt stehendes Auto wäre markiert, während ein anderes lädt. Wird später ein anderes Auto
   markiert, gilt der Nachweis nicht mehr. „Mindestens“ erhöht nur den Strom und gilt auch für
-  das einzige Auto ohne Nachweis; ohne gültigen Wert endet es, dann entscheidet der Lademodus.
+  das einzige Auto ohne Nachweis; ohne gültigen Wert, oder wenn der letzte älter als 15 min ist,
+  endet es, dann entscheidet der Lademodus.
 - „Mindestens“ hat 2 % Hysterese: einmal erreicht, beginnt es erst darunter wieder.
 - Neu entschieden wird nach dem Abstecken, wenn der Sitzungszähler der Wallbox (401Eh) neu
   beginnt, wenn die Wallbox länger als 2 min nicht erreichbar war, während eines Tests und
@@ -69,6 +70,10 @@ OBD-Adapter [helio-obd](#auto-akkustand-helio-obd)):
 **Ausfallsicherheit** (`helio/controller.py`):
 
 - Die App stoppt nie eine Ladesitzung (4105h), sie pausiert nur mit einer Stromgrenze < 6 A.
+- Fällt die Wallbox kurz aus (bis 60 s), geht ein laufendes Laden danach ohne neue Wartezeit weiter.
+  Nimmt sie länger als 150 s keine Vorgabe an, kommt ein Ereignis `control_fallback`.
+- Hat zu wenig Überschuss das Laden beendet, beginnt es erst wieder, wenn die Hausbatterie 5 % über
+  ihren Grenzen steht („darf das Auto laden bis“, „hat Vorrang bis“) oder voll ist.
 - Ohne angestecktes Auto und bei jedem Beenden setzt sie den Rückfallstrom (Standard 16 A = wie bisher).
 - Sie setzt den Kommunikations-Timeout (4106h) und schreibt die Vorgabe regelmäßig neu.
 - Ab Wallbox-Firmware 1.8 hat die Terra AC eine eigene **Rückfallgrenze** (4109h, Rücklesen 4024h):
@@ -176,6 +181,7 @@ Dateien auf einmal. Erkannt werden das ennexOS-Format „Analyse Pro“ (Spalten
 von Anlage und Home Manager werden nur einmal gezählt) und die klassischen Exporte
 (Tag/Monat/Jahr). Vorschau der erkannten Spalten, dann Import. Eine Datei wird nur einmal
 importiert, überlappende Wochen ersetzen statt zu addieren, gemessene Werte werden nie überschrieben.
+Ein schon importierter Tageswert bleibt, bis ein feinerer Export (fast) den ganzen Tag abdeckt.
 Geschätzte Werte (siehe unten) ersetzt der Import vollständig.
 
 **Aufzeichnungslücken** (`helio/gaps.py`): Fehlt mindestens ein ganzes Fünf-Minuten-Intervall

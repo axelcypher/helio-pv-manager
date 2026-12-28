@@ -25,6 +25,8 @@ class Server(uvicorn.Server):
 
 def main() -> None:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx logs every address at INFO; a Telegram token or Discord webhook is part of it
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     config = load()
     app = create_app(config)
     server = Server(
