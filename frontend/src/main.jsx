@@ -10,7 +10,7 @@ import { Finance } from './pages/Finance'
 import { Events } from './pages/Events'
 import { SettingsPage } from './pages/Settings'
 import { applyTheme, useThemeVersion, ThemeToggle } from './theme'
-import { time } from './format'
+import { dateTime, time } from './format'
 
 applyTheme()
 
@@ -51,6 +51,15 @@ function App() {
   const route = useRoute()
   const themeVersion = useThemeVersion()
   const [live, connected] = useLive()
+  // the stream can be open while the server has no new values: no new round for 30 s (like /health)
+  const [stale, setStale] = useState(false)
+  useEffect(() => {
+    setStale(false)
+    const t = setTimeout(() => setStale(true), 30000)
+    return () => clearTimeout(t)
+  }, [live?.ts])
+  const fresh = connected && !stale
+  const stand = live?.ts && (new Date(live.ts * 1000).toDateString() === new Date().toDateString() ? `${time(live.ts)} Uhr` : dateTime(live.ts))
   const [me, setMe] = useState(null)
   const [site, setSite] = useState(null)
   useEffect(() => { api('/api/me').then(setMe).catch(() => {}) }, [])
@@ -78,9 +87,9 @@ function App() {
         </div>
         {live?.simulation && <span class="sim-badge">Simulation</span>}
         <div class="header-spacer" />
-        <span class="header-live" title={connected ? 'Live verbunden' : 'Keine Verbindung'}>
-          <span class={`dot ${connected ? 'ok' : 'off'}`} />
-          <span>{connected ? 'Live' : 'Verbinde …'}</span>
+        <span class="header-live" title={fresh ? 'Live verbunden' : connected ? 'Keine neuen Messwerte' : 'Keine Verbindung'}>
+          <span class={`dot ${fresh ? 'ok' : 'off'}`} />
+          <span>{fresh ? 'Live' : stale && stand ? `Stand ${stand}` : 'Verbinde …'}</span>
         </span>
         {me?.user && <form class="header-user" method="post" action="/auth/logout">{me.user.name} · <button type="submit" class="linklike">Abmelden</button></form>}
         <ThemeToggle />
@@ -101,7 +110,7 @@ function App() {
             <div class="page-head">
               <h1>{title}</h1>
               <div class="page-meta">
-                {live?.ts && <span class="live-pill"><span class={`dot ${connected ? 'ok' : 'off'}`} />{connected ? 'Live' : 'Getrennt'} · {time(live.ts)} Uhr</span>}
+                {live?.ts && <span class="live-pill"><span class={`dot ${fresh ? 'ok' : 'off'}`} />{fresh ? 'Live' : connected ? 'Stand' : 'Getrennt'} · {stand}</span>}
               </div>
             </div>
             {page.path === 'uebersicht' && <Overview {...props} />}
