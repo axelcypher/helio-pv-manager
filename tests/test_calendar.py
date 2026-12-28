@@ -129,7 +129,6 @@ def test_an_hour_without_a_price_is_not_free(answer):
     assert parse_price_response(answer) == [(3600, 52.1), (10800, 0), (14400, -5.5)]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-10: am Tag der Inbetriebnahme zählen nur die Fünf-Minuten-Zeilen zu den Kosten, der importierte Rest fehlt")
 def test_costs_belong_to_the_shown_energy_on_the_day_of_commissioning():
     from helio.importer import run_import
 
@@ -169,7 +168,6 @@ def test_the_base_price_counts_only_for_the_time_with_data(view, monkeypatch):
     assert other["base_cost_eur"] == pytest.approx(12, abs=1)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-21: importierte Monatssummen zählen beim Verbrauch je Wochentag als ein einziger Tag")
 def test_a_monthly_total_is_not_a_day():
     db = Database(":memory:")
     # ten kWh every day of June; of July only the total is known, stored under the first, a Wednesday

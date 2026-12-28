@@ -6,7 +6,7 @@ names vary between plants and portal versions, so columns are matched by keyword
 read from the header ("[kWh]", "[W]", ...). The person sees the detected mapping before
 anything is written.
 
-Idempotency: a file already imported (same SHA-256) is refused; rows are upserted per
+Idempotency: a file already imported (same SHA-256, and it changed something) is refused; rows are upserted per
 interval or day, and never replace rows measured by the app itself (source live/sim).
 Rows Helio estimated from the device counters after a recording gap (source "estimate",
 see gaps.py) are replaced: the export carries the real course.
@@ -342,18 +342,25 @@ def run_import(
     if not commit or existing:
         return info
     written = _write(db, info["kind"], records, zone, battery_wh)
-    db.execute(
-        "INSERT INTO imports (sha256, filename, ts, kind, rows, first, last) VALUES (?,?,?,?,?,?,?)",
-        (sha, filename, int(time.time()), info["kind"], written, info["first"], info["last"]),
-    )
+    if written:  # a file without any effect may be imported later
+        db.execute(
+            "INSERT INTO imports (sha256, filename, ts, kind, rows, first, last) VALUES (?,?,?,?,?,?,?)",
+            (sha, filename, int(time.time()), info["kind"], written, info["first"], info["last"]),
+        )
     info["written"] = written
     return info
 
 
-def _local_ts(when: datetime, zone: ZoneInfo, previous: int | None) -> int:
+def _local_ts(when: datetime, zone: ZoneInfo, previous: int | None, step: int = 0) -> int:
     """Local wall time -> epoch. In the repeated hour at the end of summer time the second
-    occurrence (fold=1) is taken once the first one was used."""
+    occurrence (fold=1) is taken once the first one was used. step: length of an interval, s."""
     ts = int(when.replace(tzinfo=zone, fold=0).timestamp())
+    if previous is not None and ts - previous == step + 3600:
+        # the label moved on by one step but the clock went back in between: the last interval of
+        # summer time, labelled 03:00 instead of 02:00
+        offset = lambda t: datetime.fromtimestamp(t, zone).utcoffset()  # noqa: E731
+        if offset(previous) - offset(ts) == timedelta(hours=1):
+            return ts - 3600
     if previous is not None and ts <= previous:
         later = int(when.replace(tzinfo=zone, fold=1).timestamp())
         if later > previous:
@@ -361,12 +368,17 @@ def _local_ts(when: datetime, zone: ZoneInfo, previous: int | None) -> int:
     return ts
 
 
+def _energies(rec: dict[str, Any], fields: tuple[str, ...], start: int, end: int) -> dict[str, float]:
+    """The energies of a daily or monthly line, Wh; a column in kW is the mean power of [start, end)."""
+    return {fld: rec[fld][0] if rec[fld][1] else rec[fld][0] * (end - start) / 3600 for fld in fields if fld in rec}
+
+
 def _write(db: Database, kind: str, records: list[dict[str, Any]], zone: ZoneInfo, battery_wh: float | None = None) -> int:
     measured = lambda table, key, val: db.one(f"SELECT source FROM {table} WHERE {key}=? AND source NOT IN ('import', 'import_month', '{ESTIMATE}')", (val,))  # noqa: E731
     if kind == "interval":
         return _write_intervals(db, records, zone, measured, battery_wh)
     if kind == "month":
-        return _write_months(db, records)
+        return _write_months(db, records, zone)
     written = 0
     replaced: list[tuple[int, int]] = []
     with db.tx():
@@ -375,8 +387,15 @@ def _write(db: Database, kind: str, records: list[dict[str, Any]], zone: ZoneInf
             day = when.isoformat() if isinstance(when, date) and not isinstance(when, datetime) else None
             if day is None or measured("daily", "day", day):
                 continue
-            # a day Helio only estimated: the imported value replaces its estimated rows
             start, end = day_bounds(day, zone)
+            vals = _energies(rec, ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev", "self"), start, end)
+            if "load" not in vals and "self" in vals and "import" in vals:
+                vals["load"] = vals["self"] + vals["import"]
+            cols = [f"{k}_wh" for k in vals if k != "self"]
+            values = [round(vals[k], 1) for k in vals if k != "self"]
+            if not cols:
+                continue  # an empty line replaces nothing
+            # a day Helio only estimated: the imported value replaces its estimated rows
             for table in ("samples", "inverter_samples", "input_samples"):
                 db.execute(f"DELETE FROM {table} WHERE ts >= ? AND ts < ? AND source=?", (start, end, ESTIMATE))
             for table in ("inverter_daily", "input_daily"):
@@ -384,13 +403,6 @@ def _write(db: Database, kind: str, records: list[dict[str, Any]], zone: ZoneInf
             replaced.append((start, end))
             # daily values replace a monthly total imported earlier for the same month
             db.execute("DELETE FROM daily WHERE day=? AND source='import_month'", (day[:8] + "01",))
-            vals = {fld: rec[fld][0] for fld in ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev", "self") if fld in rec}
-            if "load" not in vals and "self" in vals and "import" in vals:
-                vals["load"] = vals["self"] + vals["import"]
-            cols = [f"{k}_wh" for k in vals if k != "self"]
-            values = [round(vals[k], 1) for k in vals if k != "self"]
-            if not cols:
-                continue
             db.execute(
                 f"INSERT INTO daily (day, {', '.join(cols + ['source'])}) VALUES (?, {', '.join('?' for _ in cols)}, 'import') "
                 f"ON CONFLICT(day) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols)}, source='import'",
@@ -411,7 +423,8 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
     socs: dict[int, float] = {}
     inverter_buckets: dict[int, dict[str, float]] = {}
     previous: int | None = None
-    used = 0
+    covers: list[list[int]] = []  # the five-minute rows each line of the file goes to
+    booked: set[int] = set()
     # the interval still running (and anything later) belongs to the live recording: an
     # import row there would be added to what the leader books when it closes the bucket
     open_from = int(time.time()) // BUCKET * BUCKET
@@ -420,9 +433,11 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
         if not isinstance(when, datetime):
             continue
         # Sunny Portal labels an interval by its end time in "Tag" exports
-        end_ts = _local_ts(when, zone, previous)
+        end_ts = _local_ts(when, zone, previous, minutes * 60)
         previous = end_ts
         start = end_ts - minutes * 60
+        if len(rec) == 1:
+            continue  # only empty cells: they say nothing, least of all zero
         energies = {}
         for fld in ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev", "self"):
             if fld in rec:
@@ -434,10 +449,10 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
             energies["load"] = max(0.0, energies.get("pv", 0) + energies.get("import", 0) + energies.get("bat_discharge", 0) - energies.get("export", 0) - energies.get("bat_charge", 0))
         energies.pop("self", None)
         inv_e = {dev: (v if is_energy else v * hours) for dev, (v, is_energy) in rec.get("inverters", {}).items()}
-        used += 1
         # spread over the five-minute buckets it covers (intervals shorter than five minutes
         # are summed into their bucket)
         parts = max(1, minutes * 60 // BUCKET)
+        covers.append([(start + p * BUCKET) // BUCKET * BUCKET for p in range(parts)])
         for p in range(parts):
             ts = (start + p * BUCKET) // BUCKET * BUCKET
             if ts >= open_from:
@@ -474,14 +489,15 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
                 row["ev_pv_wh"], row["ev_bat_wh"] = round(ev_pv, 2), round(ev_bat, 2)
                 invs = {dev: (round(v, 2), round(v / (BUCKET / 3600), 1)) for dev, v in inverter_buckets.get(ts, {}).items()}
                 write_sample(db, row, invs)
+                booked.add(ts)
             refresh_day(db, day, zone)
     if buckets:
         # estimated gaps this import covered only partly: book their rest again
         refill_after_import(db, zone, min(buckets), max(buckets) + BUCKET, battery_wh)
-    return used
+    return sum(1 for stamps in covers if not booked.isdisjoint(stamps))
 
 
-def _write_months(db: Database, records: list[dict[str, Any]]) -> int:
+def _write_months(db: Database, records: list[dict[str, Any]], zone: ZoneInfo) -> int:
     """Monthly totals: stored as one daily row on the 1st (source import_month), only for
     months without any daily rows, so nothing is counted twice."""
     written = 0
@@ -497,7 +513,7 @@ def _write_months(db: Database, records: list[dict[str, Any]]) -> int:
                 (first.isoformat(), nxt.isoformat(), first.isoformat()),
             ):
                 continue
-            vals = {fld: rec[fld][0] for fld in ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev") if fld in rec}
+            vals = _energies(rec, ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev"), day_bounds(first, zone)[0], day_bounds(nxt, zone)[0])
             if not vals:
                 continue
             cols = [f"{k}_wh" for k in vals]

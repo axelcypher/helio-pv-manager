@@ -21,6 +21,24 @@ Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images 
 - **Import:** Ein Viertelstunden-Export, der einen Tag nur zum Teil enthält, ersetzt den schon
   importierten Tageswert nicht mehr.
 - **Log:** Adressen von Telegram und Discord, die ein Geheimnis enthalten, stehen nicht mehr darin.
+- **Uhr zurückgestellt:** Lebenszeichen an die Wallbox und Wartezeiten ruhen danach nicht mehr bis
+  zur alten Uhrzeit.
+- **Wallbox über ein RS485-Gateway:** Eine verspätete Antwort gilt nicht mehr als Wert des nächsten
+  Registers.
+- **Ladeeinstellungen:** Zwei schnelle Änderungen über zwei Instanzen heben sich nicht mehr auf.
+- **`HELIO_CONTROL`** leer gesetzt gilt als nicht gesetzt, mit Postgres bleibt die Steuerung also aus.
+- **Ladevorgang:** War die Wallbox über zehn Minuten weg, zählt ihr eigener Zähler für diese Zeit.
+- **Meldungen und Wochenbericht** werden nach einem Fehler nach 1, 5 und 15 Minuten erneut gesendet.
+- **Import:** Leere Zellen ersetzen keine Schätzung und keine Monatssumme mehr. Spalten in kW in Tages-
+  und Monatsdateien werden in Energie umgerechnet. Gezählt werden nur übernommene Zeilen, eine Datei
+  ohne Wirkung ist danach nicht gesperrt. Die doppelte Stunde im Oktober stimmt auch, wenn die letzte
+  Viertelstunde der Sommerzeit mit 03:00 beschriftet ist.
+- **Kosten:** Am Tag der Inbetriebnahme zählt auch der importierte Rest des Tages. Börsenpreise eines
+  Ausfalls werden bis zu 30 Tage nachgeholt.
+- **Verbrauch je Wochentag** rechnet importierte Monatssummen nicht mehr als einen Tag.
+- **Geschätzte Lücken** enthalten auch, was eine Batterie mit eigenem Wechselrichter abgab oder aufnahm.
+- **„Simulation löschen“** rechnet den Tag des Wechsels neu.
+- **Aufbewahrung** unter einem Tag löscht nicht mehr alles, sondern behält einen Tag.
 
 ## 2026-12-26
 

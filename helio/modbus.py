@@ -113,8 +113,11 @@ class ModbusDevice:
         if self._client is None or not self._client.connected:
             if self._client is not None:
                 self._client.close()
+            # RTU answers carry no number: after a repeated request a late answer would be taken
+            # for the next register. There an error ends the connection at once instead
+            retries = 0 if self.transport == "rtu_over_tcp" else 1
             self._client = AsyncModbusTcpClient(
-                self.host, port=self.port, framer=TRANSPORTS[self.transport], timeout=self.timeout, retries=1, reconnect_delay=0
+                self.host, port=self.port, framer=TRANSPORTS[self.transport], timeout=self.timeout, retries=retries, reconnect_delay=0
             )
             ok = await self._client.connect()
             if not ok:

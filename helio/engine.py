@@ -20,10 +20,10 @@ from .devices import DRIVERS, AbbTerraAC, Driver, HelioObd, SmaEnergyMeter, SmaH
 import httpx
 
 from .analysis import CHANNEL_DAYS, Analysis, NoPlanes, ChannelRecorder, _meta_get, _meta_put, _short_error, fetch_expected, fetch_forecast, has_location, plane_key
-from .energy import Accumulator
+from .energy import Accumulator, refresh_day
 from .mail import report_html, week_label
 from .notify import Notifier
-from .prices import fetch_prices, household_ct
+from .prices import days_without_prices, fetch_prices, household_ct
 from .settings import Settings
 from .stats import Stats
 from .timeutil import day_bounds, local_day, tz
@@ -370,7 +370,12 @@ class Engine:
         rule = EVENT_RULES.get(category)
         if notify and rule:
             subject = message if len(message) < 70 else message[:67] + "…"
-            self.background(self.notifier.notify(rule, subject, message))
+            self.background(self._notify(rule, subject, message))
+
+    async def _notify(self, rule: str, subject: str, text: str) -> None:
+        results = await self.notifier.notify(rule, subject, text)
+        if any(result != "ok" for result in (results or {}).values()):
+            await self.notifier.retry(results, rule, subject, text)
 
     def background(self, coro) -> asyncio.Task:
         task = asyncio.create_task(coro)
@@ -1113,10 +1118,15 @@ class Engine:
             if s.get("_last") is not None:
                 # a pause (slow round, restart, leader change) is bridged like the five-minute
                 # rows: linear between the last sample and this one
-                dt = max(0.0, min(now - s["_last"], 600.0))
+                away = now - s["_last"]
+                dt = max(0.0, min(away, 600.0))
                 prev_w = s.get("_ev_w")
                 ev_w = (prev_w + snap["ev_w"]) / 2 if isinstance(prev_w, (int, float)) and dt > 30 else snap["ev_w"]
                 e = ev_w * dt / 3600
+                # the wallbox was away for longer: what its own counter counted meanwhile
+                counted = _counted(s.get("_wh"), wb.get("session_wh"), away) if away > 600 else None
+                if counted is not None:
+                    dt, e = counted / ev_w * 3600 if ev_w > 0 else 0.0, counted
                 house = snap["house_w"]
                 pv_share = max(0.0, min(ev_w, snap["pv_w"] - house))
                 bat_share = max(0.0, min(ev_w - pv_share, snap["bat_discharge_w"]))
@@ -1128,6 +1138,7 @@ class Engine:
                 s["cost_eur"] = (s.get("cost_eur") or 0.0) + grid_wh / 1000 * snap["price_ct"] / 100 + (pv_share + bat_share) * dt / 3600 / 1000 * feed
             s["_last"] = now
             s["_ev_w"] = snap["ev_w"]
+            s["_wh"] = wb.get("session_wh")
             s["max_power_w"] = max(s.get("max_power_w") or 0.0, snap["ev_w"])
             if charging and not self.was_charging:
                 await self.event("info", "charge_start", f"Auto lädt mit {de(snap['ev_w'] / 1000)} kW (Modus {MODES.get(mode, mode)})", "wallbox")
@@ -1165,6 +1176,7 @@ class Engine:
     async def _price_loop(self) -> None:
         if not self.config.fetch_prices:
             return
+        looked_back: date | None = None
         while self.leading:
             try:
                 n = await fetch_prices(self.db, self.config.price_api_url, self.zone)
@@ -1174,6 +1186,16 @@ class Engine:
                 log.warning("Strompreise nicht abrufbar: %s", exc)
                 await asyncio.sleep(300)  # try again soon, not in an hour
                 continue
+            today = datetime.now(self.zone).date()
+            if looked_back != today:
+                # once a day (and after a start) also the prices an outage left out
+                try:
+                    back = await asyncio.to_thread(days_without_prices, self.db, self.zone, time.time())
+                    if back > 1:
+                        await fetch_prices(self.db, self.config.price_api_url, self.zone, days_back=back)
+                    looked_back = today
+                except Exception as exc:  # noqa: BLE001 - again in an hour
+                    log.warning("Ältere Strompreise nicht abrufbar: %s", exc)
             await asyncio.sleep(3600)
 
     async def _weather_loop(self) -> None:
@@ -1258,24 +1280,32 @@ class Engine:
             f"Auto {de(t['ev_wh'] / 1000)} kWh. Autarkie {((t.get('autarky_rate') or 0) * 100):.0f} %."
         )
         html = report_html(period, t, w["finance"], self.config.public_url, days)
-        return await self.notifier.notify("weekly_report", f"Wochenbilanz {period}", text, force=force, html=html, tag="Bericht")
+        message = ("weekly_report", f"Wochenbilanz {period}", text)
+        results = await self.notifier.notify(*message, force=force, html=html, tag="Bericht")
+        if not force:
+            self.background(self.notifier.retry(results, *message, html=html, tag="Bericht"))
+        return results
 
     def retention(self) -> dict[str, int]:
         r = self.settings.get("retention")
         out = {}
         if r.get("samples_days"):
-            cutoff = int(time.time()) - int(r["samples_days"]) * 86400
+            # at least a day: a part of a day must never round down to "delete everything"
+            cutoff = int(time.time()) - max(1, int(r["samples_days"])) * 86400
             out["samples"] = self.db.execute("DELETE FROM samples WHERE ts < ?", (cutoff,)).rowcount
             self.db.execute("DELETE FROM inverter_samples WHERE ts < ?", (cutoff,))
             self.db.execute("DELETE FROM input_samples WHERE ts < ?", (cutoff,))
         # device channels are only for looking into recent behaviour: at most CHANNEL_DAYS,
         # also when the five-minute values are kept forever
-        days = min(int(r.get("samples_days") or CHANNEL_DAYS), CHANNEL_DAYS)
+        days = min(max(1, int(r.get("samples_days") or CHANNEL_DAYS)), CHANNEL_DAYS)
         self.db.execute("DELETE FROM channel_samples WHERE ts < ?", (int(time.time()) - days * 86400,))
         if r.get("events_days"):
-            cutoff = int(time.time()) - int(r["events_days"]) * 86400
+            cutoff = int(time.time()) - max(1, int(r["events_days"])) * 86400
             out["events"] = self.db.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount
         return out
+
+    def _rows_of(self, day: str, where: str, source: str) -> bool:
+        return self.db.one(f"SELECT 1 AS x FROM samples WHERE ts >= ? AND ts < ? AND {where} LIMIT 1", (*day_bounds(day, self.zone), source)) is not None
 
     def storage_report(self) -> dict[str, Any]:
         size = self.db.size_bytes()
@@ -1295,9 +1325,27 @@ class Engine:
         out = {}
         self.stats._orientation = None
         with self.db.tx() as conn:
+            # days that hold other values as well (the day of the change): their totals are summed
+            # up anew from what stays
+            mixed = [
+                r["day"] for r in self.db.query("SELECT day FROM daily WHERE source IN ('mixed', 'partly_estimated')")
+                if self._rows_of(r["day"], "source=?", source) and self._rows_of(r["day"], "source<>?", source)
+            ]
             for table in ("samples", "inverter_samples", "input_samples", "daily", "inverter_daily", "input_daily", "events", "ev_sessions", "channel_samples"):
                 out[table] = conn.execute(f"DELETE FROM {table} WHERE source=?", (source,)).rowcount
+            for day in mixed:
+                for table in ("daily", "inverter_daily", "input_daily"):
+                    conn.execute(f"DELETE FROM {table} WHERE day=? AND source IN ('mixed', 'partly_estimated')", (day,))
+                refresh_day(self.db, day, self.zone)
         return out
+
+
+def _counted(before: Any, after: Any, seconds: float) -> float | None:
+    """Energy between two readings of the wallbox's session counter; None when it is unknown or
+    implausible (a new session started meanwhile, more than 22 kW)."""
+    if not isinstance(before, (int, float)) or not isinstance(after, (int, float)):
+        return None
+    return after - before if 0 <= after - before <= 22_000 * seconds / 3600 * 1.1 else None
 
 
 # an adapter's answer older than this does not count as "awake now": about three polls

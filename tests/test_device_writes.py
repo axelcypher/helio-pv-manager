@@ -232,8 +232,7 @@ class LateRtu(_Late, ModbusRtuOverTcpSimServer):
 
 @pytest.mark.parametrize("line_class, transport", [
     (LateTcp, "tcp"),
-    pytest.param(LateRtu, "rtu_over_tcp", marks=pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="BUG HP-9: nach einer verspäteten Antwort gelten die Werte eines Registers für das nächste")),
+    (LateRtu, "rtu_over_tcp"),
 ])
 def test_a_late_answer_is_not_taken_for_another_register(line_class, transport):
     async def check(wb, line):

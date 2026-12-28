@@ -260,7 +260,6 @@ def test_only_outages_up_to_a_week_are_estimated(recording, days, filled):
     assert recording.booked()["import_wh"] == pytest.approx(d - a if filled else b - a + d - c, abs=5)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-12: eine Schätzung lässt aus, was eine Batterie mit eigenem Wechselrichter abgab oder aufnahm")
 def test_a_battery_with_its_own_inverter_counts_in_an_estimate(recording):
     """A Sunny Boy Storage beside the PV inverter: at night it carries the house for three hours."""
     start = day_bounds("2026-06-10", BERLIN)[0] + HOUR

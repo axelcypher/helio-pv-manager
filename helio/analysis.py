@@ -421,7 +421,7 @@ class Analysis:
                 nights_by_day.setdefault(local.date().isoformat(), []).append(house)
         weekday_sum = [0.0] * 7
         weekday_n = [0] * 7
-        for r in self.db.query("SELECT day, load_wh FROM daily WHERE day >= ? AND day < ?", (first, last_excl)):
+        for r in self.db.query("SELECT day, load_wh FROM daily WHERE day >= ? AND day < ? AND source <> 'import_month'", (first, last_excl)):
             wd = date.fromisoformat(r["day"]).weekday()
             weekday_sum[wd] += r["load_wh"] or 0.0
             weekday_n[wd] += 1

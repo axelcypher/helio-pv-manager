@@ -102,6 +102,10 @@ RULE_LABELS = {
 }
 
 
+# a message that did not get through is tried again after these pauses (seconds)
+RETRY_AFTER_S = (60, 300, 900)
+
+
 class Notifier:
     def __init__(self, config: Config, get_conf):
         self.config = config
@@ -111,7 +115,8 @@ class Notifier:
         conf = self.get_conf()
         return [cls(conf.get(name, {}), self.config) for name, cls in CHANNELS.items()]
 
-    async def notify(self, rule: str, subject: str, text: str, force: bool = False, **extra: Any) -> dict[str, str]:
+    async def notify(self, rule: str, subject: str, text: str, force: bool = False, only: set[str] | None = None, **extra: Any) -> dict[str, str]:
+        """only: the names of the channels to use (default: every configured one)."""
         if not force and not self.config.notify:
             log.info("Benachrichtigung unterdrückt (HELIO_NOTIFY=false): %s", subject)
             return {}
@@ -120,7 +125,7 @@ class Notifier:
             return {}
         results: dict[str, str] = {}
         for channel in self.channels():
-            if not channel.configured():
+            if not channel.configured() or (only is not None and channel.name not in only):
                 continue
             try:
                 await channel.send(subject, text, **extra)
@@ -130,6 +135,16 @@ class Notifier:
                 log.warning("Benachrichtigung über %s fehlgeschlagen: %s", channel.name, err)
                 results[channel.name] = f"Fehler: {err}"
         return results
+
+    async def retry(self, results: dict[str, str], rule: str, subject: str, text: str, **extra: Any) -> None:
+        """Sends a message again over the channels that failed in `results`; takes up to 21
+        minutes, so only in the background."""
+        for pause in RETRY_AFTER_S:
+            failed = {name for name, result in results.items() if result != "ok"}
+            if not failed:
+                return
+            await asyncio.sleep(pause)
+            results = await self.notify(rule, subject, text, only=failed, **extra)
 
 
 def _safe_error(exc: Exception) -> str:

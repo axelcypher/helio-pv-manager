@@ -110,7 +110,7 @@ class Stats:
 
     def finance(self, start: int, end: int, daily_rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Euro figures for [start, end). Five-minute rows use the price of their interval;
-        days that only exist as daily values (imports) use the fixed price."""
+        what is known only as an imported daily value uses the fixed price."""
         tariff = self.get_tariff()
         feed = float(tariff["feedin_ct"]) / 100
         stamps, prices = self._prices(start, end)
@@ -120,7 +120,8 @@ class Stats:
         )
         cost = revenue = savings = ev_cost = 0.0
         price_weight = imp_total = 0.0
-        covered_days: set[str] = set()
+        # what the five-minute rows of a day hold, to price only the rest of its daily value
+        covered: dict[str, dict[str, float]] = {}
         for s in samples:
             i = bisect.bisect_right(stamps, s["ts"]) - 1
             eur_mwh = prices[i] if i >= 0 and s["ts"] - stamps[i] < 3600 else None
@@ -134,11 +135,16 @@ class Stats:
             ev_cost += ev_grid * ct + ((s["ev_pv_wh"] or 0) + (s["ev_bat_wh"] or 0)) / 1000 * feed
             price_weight += imp * ct
             imp_total += imp
-            covered_days.add(datetime.fromtimestamp(s["ts"], self.zone).date().isoformat())
+            day = covered.setdefault(datetime.fromtimestamp(s["ts"], self.zone).date().isoformat(), {})
+            for f in ("pv_wh", "import_wh", "export_wh", "ev_wh", "ev_pv_wh", "ev_bat_wh"):
+                day[f] = day.get(f, 0.0) + (s[f] or 0)
         fixed = float(tariff["import_ct"]) / 100
         for d in daily_rows or []:
-            if d["day"] in covered_days:
-                continue
+            if d["day"] in covered:
+                if d.get("source") != "import":
+                    continue
+                # an imported daily value holds the whole day, the rows only a part of it
+                d = {f: max(0.0, (d.get(f) or 0) - v) for f, v in covered[d["day"]].items()}
             imp = (d.get("import_wh") or 0) / 1000
             cost += imp * fixed
             revenue += (d.get("export_wh") or 0) / 1000 * feed
