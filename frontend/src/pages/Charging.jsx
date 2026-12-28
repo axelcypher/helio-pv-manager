@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { api, useApi } from '../api'
 import { Card, Stat, Toggle, Field, Notice, DecimalInput } from '../components/ui'
 import { power, kwh, num, eur, dateTime, duration, ago } from '../format'
@@ -19,8 +19,10 @@ export function Charging({ live }) {
   const now = Date.now() / 1000
   const restToday = fc?.available ? fc.hourly.filter(([ts]) => ts + 3600 > now && new Date(ts * 1000).toDateString() === new Date().toDateString()).reduce((s, [ts, w]) => s + w * Math.min(1, (ts + 3600 - now) / 3600), 0) : null
   const [msg, setMsg] = useState(null)
+  // only while a slider moves or a change is being saved; otherwise the server's state counts,
+  // which another device or Helio itself may have changed
   const [draft, setDraft] = useState(null)
-  useEffect(() => { if (data && !draft) setDraft(data.settings) }, [data])
+  const saving = useRef(0)
   const s = draft || data?.settings
   const wb = live?.wallbox
   // car batteries from the helio-obd adapters: display only; the last value stays while one sleeps
@@ -29,16 +31,16 @@ export function Charging({ live }) {
 
   useEffect(() => { if (msg) { const t = setTimeout(() => setMsg(null), 6000); return () => clearTimeout(t) } }, [msg])
   const save = async (patch) => {
+    const id = ++saving.current
     setDraft({ ...s, ...patch })
     try {
       const res = await api('/api/charging', { method: 'PUT', body: patch })
       setData(res)
-      setDraft(res.settings)
       setMsg(null)
     } catch (e) {
       setMsg(e.message)
-      setDraft({ ...data.settings })
     }
+    if (id === saving.current) setDraft(null) // a later change is still on its way
   }
   // number fields: an emptied field is not saved as 0
   const saveNum = (key) => (v) => save({ [key]: v })
