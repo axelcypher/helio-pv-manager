@@ -1047,6 +1047,8 @@ class Engine:
                     if self.last_status.get(d.id + ":err") != str(st.values["error_code"]):
                         await self.event("error", "device_error", f"{d.name}: Fehlercode {st.values['error_code']}", d.id)
                     self.last_status[d.id + ":err"] = str(st.values["error_code"])
+                elif isinstance(d, AbbTerraAC) and st.values.get("error_code") == 0:
+                    self.last_status.pop(d.id + ":err", None)  # gone: the same fault is news again
                 if status:
                     self.last_status[d.id] = status
             else:
