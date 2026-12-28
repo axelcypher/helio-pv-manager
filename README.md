@@ -182,6 +182,11 @@ von Anlage und Home Manager werden nur einmal gezählt) und die klassischen Expo
 (Tag/Monat/Jahr). Vorschau der erkannten Spalten, dann Import. Eine Datei wird nur einmal
 importiert, überlappende Wochen ersetzen statt zu addieren, gemessene Werte werden nie überschrieben.
 Ein schon importierter Tageswert bleibt, bis ein feinerer Export (fast) den ganzen Tag abdeckt.
+Eine Monatssumme zählt neben Viertelstunden oder gemessenen Werten desselben Monats nur noch mit ihrem
+Rest (Summe minus Tage, je Messgröße, nie unter 0), egal was zuerst importiert wird (`helio/months.py`).
+Die Monatsansicht zeigt den Rest am 1., ebenso wie eine Monatssumme ohne Tage. Was Helio nach dem Import der Summe
+misst, zählt dazu. Importierte Tageswerte ersetzen die Monatssumme ganz; einen Monat, den Helio
+vollständig selbst aufgezeichnet hat, ändert eine Monatssumme nicht.
 Geschätzte Werte (siehe unten) ersetzt der Import vollständig. Leere Zellen ersetzen nichts, und eine
 Datei, die nichts geändert hat, lässt sich später noch einmal importieren.
 

@@ -20,6 +20,9 @@ Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images 
 - **Grundpreis** zählt vom ersten Tag mit Daten bis heute; „Gesamt“ rechnete ihn für 230 Jahre.
 - **Import:** Ein Viertelstunden-Export, der einen Tag nur zum Teil enthält, ersetzt den schon
   importierten Tageswert nicht mehr.
+- **Import:** Monatssumme und Viertelstunden desselben Monats werden nicht mehr addiert. Der Rest der
+  Summe bleibt als Monatswert, der Monat behält seine Summe, auch bei umgekehrter Reihenfolge und neben
+  selbst gemessenen Tagen. Früher doppelt gezählte Monate bleiben, bis dort wieder etwas importiert wird.
 - **Log:** Adressen von Telegram und Discord, die ein Geheimnis enthalten, stehen nicht mehr darin.
 - **Uhr zurückgestellt:** Lebenszeichen an die Wallbox und Wartezeiten ruhen danach nicht mehr bis
   zur alten Uhrzeit.

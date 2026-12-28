@@ -23,9 +23,10 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from .db import Database
+from .db import ENERGY_FIELDS, Database
 from .energy import refresh_day, split_ev, write_sample
 from .gaps import ESTIMATE, refill_after_import
+from .months import MONTH_TOTAL, month_days, store_month_total
 from .timeutil import BUCKET, day_bounds, local_day
 
 # target field -> keyword patterns (lowercase); first match wins, order matters
@@ -403,6 +404,7 @@ def _write(db: Database, kind: str, records: list[dict[str, Any]], zone: ZoneInf
             replaced.append((start, end))
             # daily values replace a monthly total imported earlier for the same month
             db.execute("DELETE FROM daily WHERE day=? AND source='import_month'", (day[:8] + "01",))
+            db.execute("DELETE FROM month_totals WHERE month=?", (day[:7],))
             db.execute(
                 f"INSERT INTO daily (day, {', '.join(cols + ['source'])}) VALUES (?, {', '.join('?' for _ in cols)}, 'import') "
                 f"ON CONFLICT(day) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols)}, source='import'",
@@ -498,29 +500,56 @@ def _write_intervals(db: Database, records: list[dict[str, Any]], zone: ZoneInfo
 
 
 def _write_months(db: Database, records: list[dict[str, Any]], zone: ZoneInfo) -> int:
-    """Monthly totals: stored as one daily row on the 1st (source import_month), only for
-    months without any daily rows, so nothing is counted twice."""
+    """Monthly totals: stored as one daily row on the 1st (source import_month); in a month with
+    finer values only the rest counts (months.py), so nothing is counted twice."""
     written = 0
+    now = int(time.time())
     with db.tx():
         for rec in records:
             when = rec["when"]
             if not isinstance(when, date):
                 continue
-            first = when.replace(day=1)
-            nxt = (first + timedelta(days=32)).replace(day=1)
-            if db.one(
-                "SELECT 1 AS x FROM daily WHERE day >= ? AND day < ? AND NOT (day = ? AND source = 'import_month')",
-                (first.isoformat(), nxt.isoformat(), first.isoformat()),
-            ):
-                continue
-            vals = _energies(rec, ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev"), day_bounds(first, zone)[0], day_bounds(nxt, zone)[0])
+            month = when.isoformat()[:7]
+            first, nxt = month_days(month)
+            fields = ("pv", "load", "import", "export", "bat_charge", "bat_discharge", "ev")
+            vals = {f"{k}_wh": round(v, 1) for k, v in _energies(rec, fields, day_bounds(first, zone)[0], day_bounds(nxt, zone)[0]).items()}
             if not vals:
                 continue
-            cols = [f"{k}_wh" for k in vals]
-            db.execute(
-                f"INSERT INTO daily (day, {', '.join(cols + ['source'])}) VALUES (?, {', '.join('?' for _ in cols)}, 'import_month') "
-                f"ON CONFLICT(day) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols)}, source='import_month'",
-                [first.isoformat()] + [round(v, 1) for v in vals.values()],
-            )
+            finer = db.query("SELECT day, source FROM daily WHERE day >= ? AND day < ? AND source <> ?", (first, nxt, MONTH_TOTAL))
+            if finer:
+                if _month_is_known(db, finer, first, nxt, zone, now):
+                    continue
+                known = db.one("SELECT * FROM month_totals WHERE month=?", (month,)) or db.one("SELECT * FROM daily WHERE day=? AND source=?", (first, MONTH_TOTAL)) or {}
+                store_month_total(db, month, {f: known.get(f) or 0.0 for f in ENERGY_FIELDS} | vals, now, zone)
+            else:
+                db.execute("DELETE FROM month_totals WHERE month=?", (month,))
+                db.execute(
+                    f"INSERT INTO daily (day, {', '.join(vals)}, source) VALUES (?, {', '.join('?' for _ in vals)}, 'import_month') "
+                    f"ON CONFLICT(day) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in vals)}, source='import_month'",
+                    [first] + list(vals.values()),
+                )
             written += 1
     return written
+
+
+def _month_is_known(db: Database, finer: list[dict[str, Any]], first: str, nxt: str, zone: ZoneInfo, now: int) -> bool:
+    """A month whose total adds nothing: it has imported daily values (they replace a total), it
+    is simulated, or Helio itself recorded every day of it up to now."""
+    sources = {r["day"]: r["source"] for r in finer}
+    if "sim" in sources.values():
+        return True
+    rows = {}
+    for day in sources:
+        start, end = day_bounds(day, zone)
+        rows[day] = db.one("SELECT COUNT(*) AS n FROM samples WHERE ts >= ? AND ts < ?", (start, end))["n"] / ((end - start) / BUCKET)
+        if sources[day] == "import" and not rows[day]:
+            return True
+    if set(sources.values()) == {"import"}:
+        return False
+    day = first
+    while day < nxt and day_bounds(day, zone)[1] <= now:
+        # days without five-minute rows: deleted after the retention period
+        if day not in sources or 0 < rows[day] < 0.95:
+            return False
+        day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    return True

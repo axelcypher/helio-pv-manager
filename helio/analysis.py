@@ -22,7 +22,8 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .db import Database
-from .timeutil import BUCKET, day_bounds
+from .months import month_days, rest_rows
+from .timeutil import BUCKET, day_bounds, local_day
 
 log = logging.getLogger(__name__)
 
@@ -323,6 +324,13 @@ class Analysis:
             y, m = r["day"][:4], int(r["day"][5:7]) - 1
             years.setdefault(y, [0.0] * 12)[m] += r["pv_wh"] or 0.0
             days.setdefault(y, [0] * 12)[m] += 1
+        for r in rest_rows(self.db):
+            # days plus rest are the whole month (the running one: up to the import of its total)
+            y, m = r["day"][:4], int(r["day"][5:7]) - 1
+            years.setdefault(y, [0.0] * 12)[m] += r["pv_wh"]
+            last = min(date.fromisoformat(local_day(r["until"], self.zone)), date.fromisoformat(month_days(r["day"][:7])[1]) - timedelta(days=1))
+            counted = days.setdefault(y, [0] * 12)
+            counted[m] = max(counted[m], last.day)
         return {
             "years": {y: [round(v, 1) for v in vals] for y, vals in years.items()},
             "days": days,
@@ -339,13 +347,15 @@ class Analysis:
             "SELECT day, bat_charge_wh, bat_discharge_wh, soc_min, soc_max FROM daily WHERE day >= ? AND day < ? ORDER BY day",
             (first, last_excl),
         ), first, last_excl)
+        days = len(rows)
+        rows = sorted(rest_rows(self.db, first, last_excl) + rows, key=lambda r: r["day"])
         buckets: dict[str, dict[str, Any]] = {}
         for r in rows:
             k = r["day"] if group == "day" else r["day"][:7] if group == "month" else r["day"][:4]
             b = buckets.setdefault(k, {"key": k, "charge_wh": 0.0, "discharge_wh": 0.0, "soc_min": None, "soc_max": None, "full_days": 0, "empty_days": 0, "days": 0})
             b["charge_wh"] += r["bat_charge_wh"] or 0.0
             b["discharge_wh"] += r["bat_discharge_wh"] or 0.0
-            b["days"] += 1
+            b["days"] += not r.get("rest")
             if r["soc_min"] is not None:
                 b["soc_min"] = r["soc_min"] if b["soc_min"] is None else min(b["soc_min"], r["soc_min"])
                 b["empty_days"] += r["soc_min"] <= 10
@@ -364,10 +374,10 @@ class Analysis:
             "discharge_wh": round(discharge, 1),
             "cycles": round(discharge / cap_wh, 1) if cap_wh else None,
             # over a few days the state of charge at the ends distorts the ratio
-            "efficiency": round(discharge / charge, 3) if charge > 0 and len(rows) >= 7 else None,
+            "efficiency": round(discharge / charge, 3) if charge > 0 and days >= 7 else None,
             "full_days": sum(b["full_days"] for b in out),
             "empty_days": sum(b["empty_days"] for b in out),
-            "days": len(rows),
+            "days": days,
             "days_with_soc": sum(1 for r in rows if r["soc_min"] is not None),
         }
 

@@ -180,7 +180,6 @@ def test_daily_values_replace_the_monthly_total():
     }
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-2: Monatswert und Intervall-Export desselben Monats werden addiert")
 def test_quarter_hours_are_not_counted_on_top_of_the_monthly_total():
     db = Database(":memory:")
     run_import(db, MONTHLY, "monate.csv", BERLIN)
