@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from .db import ENERGY_FIELDS, Database
 
 from .gaps import incomplete_estimate
+from .months import rest_rows
 from .prices import household_ct
 from .timeutil import BUCKET, day_bounds
 
@@ -110,7 +111,7 @@ class Stats:
 
     def finance(self, start: int, end: int, daily_rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Euro figures for [start, end). Five-minute rows use the price of their interval;
-        days that only exist as daily values (imports) use the fixed price."""
+        what is known only as an imported daily value uses the fixed price."""
         tariff = self.get_tariff()
         feed = float(tariff["feedin_ct"]) / 100
         stamps, prices = self._prices(start, end)
@@ -120,7 +121,8 @@ class Stats:
         )
         cost = revenue = savings = ev_cost = 0.0
         price_weight = imp_total = 0.0
-        covered_days: set[str] = set()
+        # what the five-minute rows of a day hold, to price only the rest of its daily value
+        covered: dict[str, dict[str, float]] = {}
         for s in samples:
             i = bisect.bisect_right(stamps, s["ts"]) - 1
             eur_mwh = prices[i] if i >= 0 and s["ts"] - stamps[i] < 3600 else None
@@ -134,11 +136,16 @@ class Stats:
             ev_cost += ev_grid * ct + ((s["ev_pv_wh"] or 0) + (s["ev_bat_wh"] or 0)) / 1000 * feed
             price_weight += imp * ct
             imp_total += imp
-            covered_days.add(datetime.fromtimestamp(s["ts"], self.zone).date().isoformat())
+            day = covered.setdefault(datetime.fromtimestamp(s["ts"], self.zone).date().isoformat(), {})
+            for f in ("pv_wh", "import_wh", "export_wh", "ev_wh", "ev_pv_wh", "ev_bat_wh"):
+                day[f] = day.get(f, 0.0) + (s[f] or 0)
         fixed = float(tariff["import_ct"]) / 100
         for d in daily_rows or []:
-            if d["day"] in covered_days:
-                continue
+            if d["day"] in covered and not d.get("rest"):
+                if d.get("source") != "import":
+                    continue
+                # an imported daily value holds the whole day, the rows only a part of it
+                d = {f: max(0.0, (d.get(f) or 0) - v) for f, v in covered[d["day"]].items()}
             imp = (d.get("import_wh") or 0) / 1000
             cost += imp * fixed
             revenue += (d.get("export_wh") or 0) / 1000 * feed
@@ -146,8 +153,8 @@ class Stats:
             ev_grid = max(0.0, (d.get("ev_wh") or 0) - (d.get("ev_pv_wh") or 0) - (d.get("ev_bat_wh") or 0)) / 1000
             ev_cost += ev_grid * fixed + ((d.get("ev_pv_wh") or 0) + (d.get("ev_bat_wh") or 0)) / 1000 * feed
         # the base price only for the time with data: from the first recorded day to today
-        first = self.db.one("SELECT MIN(day) AS day FROM daily")
-        base_from = day_bounds(first["day"], self.zone)[0] if first and first["day"] else end
+        first = self.bounds()["first"]
+        base_from = day_bounds(first, self.zone)[0] if first else end
         base_to = day_bounds(today(self.zone), self.zone)[1]
         base = float(tariff.get("monthly_base_eur") or 0) * max(0, min(end, base_to) - max(start, base_from)) / 86400 / 30.4375
         return {
@@ -183,6 +190,8 @@ class Stats:
         ):
             inputs.setdefault(r["input"], []).append([r["ts"], r["power_w"], r["energy_wh"]])
         daily = self.db.one("SELECT * FROM daily WHERE day=?", (day,))
+        if daily is None:  # the 1st of a month whose rest is known only as a monthly value
+            daily = next((r for r in rest_rows(self.db) if r["day"] == day), None)
         merged = self._with_extra([daily] if daily else [], day, day + "~")
         totals = {f: round((merged[0] if merged else {}).get(f) or 0.0, 1) for f in ENERGY_FIELDS}
         stamps, prices = self._prices(start, end)
@@ -270,7 +279,9 @@ class Stats:
 
     def _range(self, first: str, last_excl: str, group: str, label) -> dict[str, Any]:
         stored = self.db.query("SELECT * FROM daily WHERE day >= ? AND day < ? ORDER BY day", (first, last_excl))
-        rows = self._with_extra(stored, first, last_excl)
+        rests = rest_rows(self.db, first, last_excl)
+        rows = sorted(rests + self._with_extra(stored, first, last_excl), key=lambda r: r["day"])
+        stored = rests + stored
         groups: dict[str, list] = {}
         for r in rows:
             groups.setdefault(group_key(r["day"], group), []).append(r)
@@ -279,7 +290,7 @@ class Stats:
             t = _sum(rs)
             b_start, b_end = self._bucket_bounds(key, group)
             buckets.append({
-                "key": key, "label": label(key), **t, "pv_peak_w": max((r["pv_peak_w"] or 0) for r in rs), "days": len(rs), **kpis(t),
+                "key": key, "label": label(key), **t, "pv_peak_w": max((r["pv_peak_w"] or 0) for r in rs), "days": sum(1 for r in rs if not r.get("rest")), **kpis(t),
                 "finance": self.finance(b_start, b_end, [r for r in stored if group_key(r["day"], group) == key]),
             })
         inv: dict[str, dict[str, float]] = {}
@@ -335,7 +346,8 @@ class Stats:
 
     def bounds(self) -> dict[str, Any]:
         r = self.db.one("SELECT MIN(day) AS first, MAX(day) AS last FROM daily")
-        return {"first": r["first"] if r else None, "last": r["last"] if r else None}
+        first = min([r["day"] for r in rest_rows(self.db)] + ([r["first"]] if r and r["first"] else []), default=None)
+        return {"first": first, "last": r["last"] if r else None}
 
 
 def group_key(day: str, group: str) -> str:

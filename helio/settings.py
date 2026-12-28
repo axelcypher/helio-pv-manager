@@ -12,7 +12,7 @@ import os
 import threading
 import time
 import uuid
-from typing import Any
+from typing import Any, Callable
 
 from .config import Config
 from .db import Database
@@ -263,7 +263,8 @@ class Settings:
     def get(self, key: str) -> Any:
         return self.all()[key]
 
-    def set(self, key: str, value: Any) -> Any:
+    def set(self, key: str, value: Any, check: Callable[[Any, Any], None] | None = None) -> Any:
+        """check(merged, current) runs inside the write lock and refuses by raising."""
         if key not in self._defaults:
             raise KeyError(key)
         with self.db.tx() as conn:
@@ -273,6 +274,8 @@ class Settings:
             current = self.get(key)
             if isinstance(value, dict) and isinstance(current, dict):
                 value = _unmask(_merge(current, value), current)
+            if check is not None:
+                check(value, current)
             conn.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (self._db_key(key), json.dumps(value)),

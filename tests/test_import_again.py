@@ -109,8 +109,7 @@ def summer_time_label(end):
     ("2026-03-29", lambda end: datetime.fromtimestamp(end, BERLIN)),
     ("2026-03-29", summer_time_label),
     ("2026-10-25", lambda end: datetime.fromtimestamp(end, BERLIN)),
-    pytest.param("2026-10-25", summer_time_label, marks=pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="BUG HP-11: endet die letzte Sommerzeit-Viertelstunde mit 03:00, landet die zweite Stunde von 2 bis 3 Uhr auf der ersten")),
+    ("2026-10-25", summer_time_label),
 ], ids=["spring-new-time", "spring-old-time", "autumn-new-time", "autumn-old-time"])
 def test_every_quarter_of_an_hour_keeps_its_place_when_the_clock_changes(day, label):
     start, end = day_bounds(day, BERLIN)
@@ -119,6 +118,16 @@ def test_every_quarter_of_an_hour_keeps_its_place_when_the_clock_changes(day, la
     rows = {r["ts"]: r["pv_w"] for r in db.query("SELECT ts, pv_w FROM samples")}
     assert rows == {ts: pytest.approx(kw(ts // INTERVAL * INTERVAL) * 1000, abs=0.1) for ts in range(start, end, 300)}
     assert days(db) == {day: expected_day(day)}
+
+
+@pytest.mark.parametrize("label", [lambda end: datetime.fromtimestamp(end, BERLIN), lambda end: datetime.fromtimestamp(end - 3600, BERLIN).replace(tzinfo=None) + timedelta(hours=1)], ids=["new-time", "old-time"])
+def test_hourly_rows_keep_their_place_when_summer_time_ends(label):
+    start, end = day_bounds("2026-10-25", BERLIN)
+    rows = [f"{label(ts + 3600):%d.%m.%Y %H:%M};{n + 1}" for n, ts in enumerate(range(start, end, 3600))]
+    db = Database(":memory:")
+    run_import(db, "\n".join(["Zeit;PV-Erzeugung [kW]", *rows]).encode(), "tag.csv", BERLIN)
+    booked = {r["ts"]: r["pv_w"] for r in db.query("SELECT ts, pv_w FROM samples")}
+    assert booked == {ts: pytest.approx(((ts - start) // 3600 + 1) * 1000, abs=0.2) for ts in range(start, end, 300)}
 
 
 # --- exports of different resolution ----------------------------------------------------------
@@ -171,7 +180,6 @@ def test_daily_values_replace_the_monthly_total():
     }
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-2: Monatswert und Intervall-Export desselben Monats werden addiert")
 def test_quarter_hours_are_not_counted_on_top_of_the_monthly_total():
     db = Database(":memory:")
     run_import(db, MONTHLY, "monate.csv", BERLIN)
@@ -192,7 +200,6 @@ def test_the_same_file_is_imported_once():
     assert [r["rows"] for r in db.query("SELECT rows FROM imports")] == [3]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-22: Zeilen, die schon gemessen sind, gelten als übernommen, und die Datei ist danach gesperrt")
 def test_a_file_without_any_effect_is_not_reported_as_imported():
     """Everything in it was measured already; once those rows are gone, the same file must work."""
     first, last = local("2026-06-15"), local("2026-06-16")
@@ -208,7 +215,6 @@ def test_a_file_without_any_effect_is_not_reported_as_imported():
     assert (info["written"], bool(again["already_imported"]), days(db)) == (0, False, {"2026-06-15": expected_day("2026-06-15")})
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-23: Tagesdateien mit Spalten in kW werden als kWh gebucht")
 @pytest.mark.parametrize("header", ["Datum;PV-Erzeugung [kW];Netzbezug [kW]", "Zeitraum;PV-Leistung [kW] / Musteranlage;Leistung Netzbezug [kW] / Musteranlage"], ids=["classic", "ennexOS"])
 def test_average_power_of_a_day_is_not_its_energy(header):
     """1.75 kW on average are 42 kWh a day; refusing the file is fine as well."""
@@ -220,8 +226,13 @@ def test_average_power_of_a_day_is_not_its_energy(header):
     assert days(db) == {"2026-06-15": (42000, 2400, "import"), "2026-06-16": (36000, 4800, "import")}
 
 
+def test_average_power_of_a_month_is_not_its_energy():
+    db = Database(":memory:")
+    run_import(db, "Monat;PV-Erzeugung [kW]\n03.2026;1,0\n".encode(), "monate.csv", BERLIN)
+    assert days(db) == {"2026-03-01": (743_000, 0, "import_month")}  # 31 days, one hour less
+
+
 # --- empty cells -------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-6: eine leere Tageszeile löscht den importierten Monatswert")
 def test_an_empty_daily_row_leaves_the_monthly_total():
     db = Database(":memory:")
     run_import(db, MONTHLY, "monate.csv", BERLIN)
@@ -243,7 +254,6 @@ def recording_with_a_gap(first, back):
     return db
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-5: leere Zellen eines Intervall-Exports ersetzen die aus den Zählern geschätzten Werte durch null")
 def test_empty_cells_do_not_replace_the_estimate():
     first, back = local("2026-06-01T02:00"), local("2026-06-01T05:00")
     db = recording_with_a_gap(first, back)

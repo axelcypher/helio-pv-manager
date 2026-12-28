@@ -371,7 +371,6 @@ def test_a_charging_session_counts_what_the_wallbox_counted(plant):
     assert session["pv_wh"] == pytest.approx(session["energy_wh"], abs=1) and session["bat_wh"] == 0
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-19: war die Wallbox länger als zehn Minuten nicht erreichbar, fehlt dem Ladevorgang die Energie dieser Zeit")
 def test_an_outage_during_a_charge_loses_none_of_its_energy(plant):
     eng = plant(mode="now")
     counted = charge(eng, NOON, 1800, 0)
@@ -413,7 +412,6 @@ def test_retention_deletes_only_what_is_older(plant, keep, samples, events):
     assert eng.db.one("SELECT pv_wh FROM daily")["pv_wh"] == 15  # daily totals stay in any case
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-8: weniger als ein ganzer Tag Aufbewahrung löscht alle Fünf-Minuten-Werte")
 def test_retention_below_a_day_keeps_the_last_hours(plant):
     from helio.validation import check_setting
 
@@ -449,7 +447,6 @@ def test_purging_the_simulation_keeps_every_measured_value(plant):
     assert eng.stats.month("2026-06")["totals"]["pv_wh"] == pytest.approx(700)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-7: am Tag des Wechsels bleiben die simulierten Werte nach dem Löschen in den Tages- und Monatssummen")
 def test_purging_the_simulation_corrects_the_day_of_the_change(plant):
     eng = plant()
     record(eng, "2026-06-01", "sim", 5000)

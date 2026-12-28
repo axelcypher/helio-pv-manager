@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from .db import ENERGY_FIELDS, Database
 from .gaps import ESTIMATE, GapWatcher
+from .months import settle_month, split_month_total
 from .timeutil import BUCKET, day_bounds, local_day
 
 log = logging.getLogger("helio.energy")
@@ -389,7 +390,7 @@ def refresh_day(db: Database, day: str, zone: ZoneInfo, peak_pv: float | None = 
     """Recompute a daily row from its five-minute rows. Days that only exist as imported
     daily values (no five-minute rows) are left alone; an imported daily value is kept until
     the five-minute rows, measured or imported, cover (nearly) the whole day, e.g. on the day of
-    commissioning."""
+    commissioning. A monthly total imported for the same month is reduced to its rest."""
     start, end = day_bounds(day, zone)
     sums = db.one(
         f"SELECT COUNT(*) AS n, {', '.join(f'COALESCE(SUM({f}),0) AS {f}' for f in ENERGY_FIELDS)}, "
@@ -401,8 +402,9 @@ def refresh_day(db: Database, day: str, zone: ZoneInfo, peak_pv: float | None = 
         return
     sources = set((sums["sources"] or "live").split(","))
     source = day_source(sources)
+    split_month_total(db, day, zone)
     current = db.one("SELECT * FROM daily WHERE day=?", (day,))
-    if current and current["source"] in ("import", "import_month") and source != "import":
+    if current and current["source"] == "import" and source != "import":
         # an imported daily value stays until measured rows cover (nearly) the whole day;
         # estimated rows never replace it
         if sums["n"] < 0.95 * (end - start) / BUCKET or ESTIMATE in sources:
@@ -423,6 +425,7 @@ def refresh_day(db: Database, day: str, zone: ZoneInfo, peak_pv: float | None = 
         f"ON CONFLICT(day) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols)}",
         [day] + values,
     )
+    settle_month(db, day[:7], zone)
     # per-device rows left from estimated samples that an import replaced
     db.execute(
         "DELETE FROM inverter_daily WHERE day=? AND source IN (?, 'partly_estimated') AND device NOT IN "

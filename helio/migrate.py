@@ -36,7 +36,7 @@ from .db import PgDatabase, database_url
 # order matters only for readability; there are no foreign keys
 TABLES = (
     "meta", "settings", "samples", "inverter_samples", "input_samples", "daily", "inverter_daily",
-    "input_daily", "events", "ev_sessions", "prices", "gaps", "imports", "channel_samples",
+    "input_daily", "events", "ev_sessions", "prices", "gaps", "imports", "channel_samples", "month_totals",
 )
 # transient cluster tables are not carried over
 SKIP = {"runtime", "live_history", "commands", "leader_lease"}

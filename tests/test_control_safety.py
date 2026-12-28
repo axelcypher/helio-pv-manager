@@ -349,7 +349,6 @@ def test_clock_set_forward_does_not_interrupt_the_charge():
     assert wb.writes[-1] == 10  # the heartbeat was due
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-4: nach dem Zurückstellen der Uhr ruht der Heartbeat, bis sie wieder aufgeholt hat")
 def test_heartbeat_goes_on_after_the_clock_was_set_back():
     ctl, wb = make({**CONF, "mode": "now"})
     ticks(ctl, wb, [(10_000, 0)])
@@ -358,7 +357,6 @@ def test_heartbeat_goes_on_after_the_clock_was_set_back():
     assert len(wb.writes) > before
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-4: nach dem Zurückstellen der Uhr endet die Stoppverzögerung erst nach dem ganzen Sprung")
 def test_stop_delay_ends_after_the_clock_was_set_back():
     ctl, wb = make()
     ticks(ctl, wb, [(10_000, SUN), (10_125, SUN), (10_130, 0)])

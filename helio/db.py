@@ -9,7 +9,7 @@ writer serialised them. The leader election (cluster.py) uses its own connection
 
 Resolution follows the Sunny Portal: live values in memory (every few seconds, last hours),
 five-minute rows (`samples`), daily rows (`daily`); months, years and the total are sums
-over `daily`.
+over `daily` (plus the rest of imported monthly totals, `month_totals`).
 """
 
 from __future__ import annotations
@@ -78,6 +78,14 @@ CREATE TABLE IF NOT EXISTS daily (
     soc_min REAL,
     soc_max REAL,
     source TEXT NOT NULL DEFAULT 'live'
+);
+-- imported monthly totals of months that also have finer values, and what of them is in no
+-- day (rest_*); until = when the total was imported, unix seconds (months.py)
+CREATE TABLE IF NOT EXISTS month_totals (
+    month TEXT PRIMARY KEY,
+    until INTEGER NOT NULL,
+    {", ".join(f"{f} REAL NOT NULL DEFAULT 0" for f in ENERGY_FIELDS)},
+    {", ".join(f"rest_{f} REAL NOT NULL DEFAULT 0" for f in ENERGY_FIELDS)}
 );
 CREATE TABLE IF NOT EXISTS inverter_daily (
     day TEXT NOT NULL,

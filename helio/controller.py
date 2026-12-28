@@ -460,6 +460,7 @@ class ChargeController:
     # --- control loop -------------------------------------------------------------------
     async def tick(self, snap: dict[str, Any], now: float | None = None) -> None:
         now = time.time() if now is None else now
+        self._clock_set_back(now)
         conf = self.get_conf()
         self.state.mode = conf["mode"]
         try:
@@ -479,6 +480,19 @@ class ChargeController:
         except Exception as exc:
             self.state.storage_error = str(exc)
             log.warning("Ladesteuerung (Speicher): %s", exc)
+
+    def _clock_set_back(self, now: float) -> None:
+        """A remembered time in the future (the clock was set back) would hold its delay for the
+        whole jump: the delay counts from now on instead, and heartbeat and hold are due."""
+        st = self.state
+        for name in ("surplus_since", "deficit_since", "dip_since", "resume_since", "plugged_since", "unreachable_since"):
+            since = getattr(st, name)
+            if since is not None and since > now:
+                setattr(st, name, now)
+        if st.last_write > now:
+            st.last_write = 0.0
+        if self.hold_written_at > now:
+            self.hold_written_at = 0.0
 
     def _interrupted(self, now: float) -> None:
         """An outage while the car charges: the first round of it counts."""

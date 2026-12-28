@@ -170,7 +170,8 @@ def gap_totals(
         else:
             pv[dev] = d
     if complete and keys:
-        load = max(0.0, ac_total - ac_in + imp - exp)
+        # without a hybrid the battery has its own inverter, which is not in the AC yields
+        load = max(0.0, ac_total - ac_in + imp - exp + (0.0 if hybrids else net or 0.0))
     else:
         load = max(0.0, sum(pv.values()) + imp + (net or 0.0) - exp)
     complete = complete and pv_known

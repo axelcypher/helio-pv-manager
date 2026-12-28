@@ -122,7 +122,6 @@ def test_the_web_pages_never_leave_their_folder(client, tmp_path, monkeypatch):
 
 
 # --- several replicas -------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-20: zwei schnelle Änderungen an den Ladeeinstellungen über zwei Instanzen heben sich auf")
 def test_two_quick_changes_on_two_replicas_both_count(client):
     with client({"X-Helio": "1"}) as first, client({"X-Helio": "1"}) as second:
         for c in (first, second):
@@ -135,10 +134,22 @@ def test_two_quick_changes_on_two_replicas_both_count(client):
         assert (saved["mode"], saved["car_target_soc"]) == ("now", 80)
 
 
+def test_the_limits_hold_for_what_two_replicas_save_together(client):
+    """Each change is fine for the settings its replica knows, both together are not."""
+    with client({"X-Helio": "1"}) as first, client({"X-Helio": "1"}) as second:
+        for c in (first, second):
+            c.app.state.settings.background = True
+            c.app.state.settings.get("charging")
+        assert first.put("/api/charging", json={"max_a": 8, "fallback_a": 6}).status_code == 200
+        assert second.put("/api/charging", json={"min_a": 10}).status_code == 400
+        second.app.state.settings.refresh()
+        saved = second.app.state.settings.get("charging")
+        assert (saved["min_a"], saved["max_a"]) == (6, 8)
+
+
 @pytest.mark.parametrize("value, control", [
     (None, False), ("false", False), ("true", True),
-    pytest.param("", False, marks=pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="BUG HP-26: ein leer gesetztes HELIO_CONTROL schaltet mit Postgres die Steuerung ein")),
+    ("", False),
 ], ids=["missing", "false", "true", "empty"])
 def test_with_postgres_the_control_is_off_until_it_is_switched_on(client, monkeypatch, value, control):
     def postgres(path):

@@ -116,7 +116,6 @@ def play(monkeypatch, internet, start, back, main):
     assert internet.requests and not internet.down  # it was tried while nothing worked, and then everything did
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-25: eine Meldung, deren Versand einmal scheitert, geht verloren")
 def test_a_message_is_sent_again_after_a_failure(engine, internet, monkeypatch):
     async def main():
         await engine.event("warning", "device_offline", "Wallbox ist nicht erreichbar", "wallbox")
@@ -126,7 +125,6 @@ def test_a_message_is_sent_again_after_a_failure(engine, internet, monkeypatch):
     assert sorted(host for host, _ in internet.delivered) == ["api.telegram.org", "discord.example"]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-25: der Wochenbericht gilt schon vor dem Versand als erledigt")
 def test_the_weekly_report_is_tried_again(engine, internet, monkeypatch):
     """Due on Sunday at 21:30; the messengers are back at 21:33."""
 
@@ -187,7 +185,6 @@ def test_a_price_service_that_is_down_is_asked_again_soon(engine, internet, monk
     assert engine.db.one("SELECT COUNT(*) AS n, MIN(eur_mwh) AS p FROM prices") == {"n": 4, "p": 80.0}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-24: nach einem Ausfall von mehreren Tagen werden die Börsenpreise der Zeit davor nicht nachgeholt")
 def test_prices_missed_during_an_outage_are_fetched_later(engine, internet, monkeypatch):
     """Consumption of the last ten days is there (estimated from the counters), its prices are not."""
 
@@ -203,3 +200,22 @@ def test_prices_missed_during_an_outage_are_fetched_later(engine, internet, monk
     asked = [str(r.url.params.get("start")) for r in internet.requests if r.url.host == "api.energy-charts.info"]
     assert asked
     assert min(asked) <= datetime.fromtimestamp(now.timestamp() - 9 * 86400, BERLIN).date().isoformat()
+
+
+def test_prices_of_the_past_are_asked_for_once_a_day_not_every_hour(engine, internet, monkeypatch):
+    """The service has none for them: asking every hour would not change that."""
+    rounds = []
+
+    async def sleep(seconds):
+        rounds.append(seconds)
+        engine.leading = len(rounds) < 3
+
+    now = int(datetime.now(BERLIN).timestamp())
+    write_sample(engine.db, {"ts": (now - 40 * 86400) // 300 * 300, "import_wh": 100.0, "source": "live"})  # too old
+    write_sample(engine.db, {"ts": (now - 5 * 86400) // 300 * 300, "import_wh": 100.0, "source": "live"})
+    monkeypatch.setattr(engine_module.asyncio, "sleep", sleep)
+    engine.leading = True
+    asyncio.run(engine._price_loop())
+    today = datetime.now(BERLIN).date()
+    asked = [(today - datetime.fromisoformat(str(r.url.params["start"])).date()).days for r in internet.requests]
+    assert rounds == [3600] * 3 and asked == [1, 5, 1, 1]

@@ -182,7 +182,13 @@ von Anlage und Home Manager werden nur einmal gezählt) und die klassischen Expo
 (Tag/Monat/Jahr). Vorschau der erkannten Spalten, dann Import. Eine Datei wird nur einmal
 importiert, überlappende Wochen ersetzen statt zu addieren, gemessene Werte werden nie überschrieben.
 Ein schon importierter Tageswert bleibt, bis ein feinerer Export (fast) den ganzen Tag abdeckt.
-Geschätzte Werte (siehe unten) ersetzt der Import vollständig.
+Eine Monatssumme zählt neben Viertelstunden oder gemessenen Werten desselben Monats nur noch mit ihrem
+Rest (Summe minus Tage, je Messgröße, nie unter 0), egal was zuerst importiert wird (`helio/months.py`).
+Die Monatsansicht zeigt den Rest am 1., ebenso wie eine Monatssumme ohne Tage. Was Helio nach dem Import der Summe
+misst, zählt dazu. Importierte Tageswerte ersetzen die Monatssumme ganz; einen Monat, den Helio
+vollständig selbst aufgezeichnet hat, ändert eine Monatssumme nicht.
+Geschätzte Werte (siehe unten) ersetzt der Import vollständig. Leere Zellen ersetzen nichts, und eine
+Datei, die nichts geändert hat, lässt sich später noch einmal importieren.
 
 **Aufzeichnungslücken** (`helio/gaps.py`): Fehlt mindestens ein ganzes Fünf-Minuten-Intervall
 (VPN weg, Neustart, Absturz), füllt Helio die Lücke nach dem Wiederverbinden aus den Gerätezählern.
@@ -228,7 +234,7 @@ Aufschlag und MwSt.; ein fester Preis und die Einspeisevergütung lassen sich ei
 | `HELIO_SIMULATOR_HOST` | Host des Simulators | `127.0.0.1` |
 | `HELIO_SIM_SEED_DAYS` | simulierte Historie für leere DB | `0` |
 | `HELIO_EMBEDDED_SIMULATOR` | Simulator im selben Prozess (Entwicklung) | `false` |
-| `HELIO_CONTROL` | Ladesteuerung/Schreibzugriffe | `true` |
+| `HELIO_CONTROL` | Ladesteuerung/Schreibzugriffe (leer gilt als nicht gesetzt) | `true`, mit Postgres `false` |
 | `HELIO_NOTIFY` | Benachrichtigungen (aus: eine zweite Instanz im Parallelbetrieb meldet nichts doppelt; der Test-Knopf sendet weiter) | `true` |
 | `HELIO_POLL_INTERVAL` | Abfrageintervall in s | `5` |
 | `HELIO_FETCH_PRICES` | Börsenpreise abrufen | `true` |
@@ -243,7 +249,8 @@ Aufschlag und MwSt.; ein fester Preis und die Einspeisevergütung lassen sich ei
 | `<NAME>_FILE` | `SECRET_KEY`, `OIDC_CLIENT_SECRET`, `SMTP_PASSWORD`, `HELIO_DATABASE_URL` und `PGPASSWORD` aus einer Datei, z. B. `SECRET_KEY_FILE=/run/secrets/secret_key`. Ein gesetztes `<NAME>` gewinnt, eine leere Datei gilt als nicht gesetzt, eine unlesbare Datei bricht den Start ab. Das Image läuft als UID 1000: für Dateien mit Gruppe 2000 braucht der Dienst `group_add: ["2000"]` | leer |
 
 Benachrichtigungen: E-Mail, Discord-Webhook, Telegram-Bot (weitere Kanäle: eine Klasse in
-`helio/notify.py`). Regeln und Empfänger in der Oberfläche.
+`helio/notify.py`). Regeln und Empfänger in der Oberfläche. Scheitert der Versand, versucht Helio es
+über diesen Kanal nach 1, 5 und 15 Minuten noch einmal (nicht über einen Neustart hinweg).
 
 ## Entwicklung
 

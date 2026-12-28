@@ -65,7 +65,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     if config.auth_mode not in ("none", "oidc"):
         raise SystemExit(f"AUTH_MODE={config.auth_mode} unbekannt (none oder oidc)")
     db = open_database(config.db_path)
-    if db.is_postgres and "HELIO_CONTROL" not in os.environ:
+    if db.is_postgres and not os.environ.get("HELIO_CONTROL", "").strip():
         # several replicas: device writes only when explicitly switched on
         import dataclasses
 
@@ -449,20 +449,23 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
     def charging_update(body: dict[str, Any] = Body(...)):
         if {"fallback_verified", "timeout_safe", "fallback_device"} & set(body):
             raise HTTPException(400, "Wird nur vom Rückfalltest gesetzt")
-        current = settings.get("charging")
-        merged = {**current, **body}
-        try:
-            check_charging(merged, settings_defaults(config)["charging"])
-        except Invalid as exc:
-            raise HTTPException(400, str(exc))
-        if float(merged["comm_timeout_s"]) < 3 * config.poll_interval:
-            raise HTTPException(400, f"Timeout mindestens {3 * config.poll_interval:g} s (dreifaches Abfrageintervall)")
-        if merged["mode"] == "off" and ("mode" in body or "safety_override" in body) and not engine.control_view(merged)["pause_allowed"]:
-            raise HTTPException(409, "„Aus“ geht erst, wenn der Rückfalltest bestanden ist oder der Sicherheitsmodus bewusst aufgehoben wurde (sonst bliebe das Auto ohne App pausiert). Erst einen anderen Lademodus wählen.")
-        if bool(merged.get("safety_override")) != bool(current.get("safety_override")):
-            log.warning("Sicherheitsmodus der Ladesteuerung %s", "bewusst aufgehoben" if merged["safety_override"] else "wieder aktiv")
+
+        def check(merged: dict[str, Any], current: dict[str, Any]) -> None:
+            try:
+                check_charging(merged, settings_defaults(config)["charging"])
+            except Invalid as exc:
+                raise HTTPException(400, str(exc))
+            if float(merged["comm_timeout_s"]) < 3 * config.poll_interval:
+                raise HTTPException(400, f"Timeout mindestens {3 * config.poll_interval:g} s (dreifaches Abfrageintervall)")
+            if merged["mode"] == "off" and ("mode" in body or "safety_override" in body) and not engine.control_view(merged)["pause_allowed"]:
+                raise HTTPException(409, "„Aus“ geht erst, wenn der Rückfalltest bestanden ist oder der Sicherheitsmodus bewusst aufgehoben wurde (sonst bliebe das Auto ohne App pausiert). Erst einen anderen Lademodus wählen.")
+            if bool(merged.get("safety_override")) != bool(current.get("safety_override")):
+                log.warning("Sicherheitsmodus der Ladesteuerung %s", "bewusst aufgehoben" if merged["safety_override"] else "wieder aktiv")
+
+        # only the changed fields: another replica may have saved others a moment ago, and the
+        # checks must see what will be stored
         # the leader writes the new target (and timeout) on its next round (engine._settings_changed)
-        settings.set("charging", merged)
+        settings.set("charging", body, check)
         return charging()
 
     @app.post("/api/charging/test")

@@ -50,6 +50,18 @@ async def fetch_prices(db: Database, url: str, zone: ZoneInfo, days_back: int = 
     return len(rows)
 
 
+def days_without_prices(db: Database, zone: ZoneInfo, now: float, days: int = 30) -> int:
+    """How many days back the oldest five-minute row without a price lies (at most `days`)."""
+    row = db.one(
+        "SELECT MIN(s.ts) AS ts FROM samples s WHERE s.ts >= ? AND s.ts <= ? "
+        "AND NOT EXISTS (SELECT 1 FROM prices p WHERE p.ts > s.ts - 3600 AND p.ts <= s.ts)",
+        (int(now) - days * 86400, int(now)),
+    )
+    if not row or row["ts"] is None:
+        return 0
+    return (datetime.fromtimestamp(now, zone).date() - datetime.fromtimestamp(row["ts"], zone).date()).days
+
+
 def store_prices(db: Database, rows: list[tuple[int, float]]) -> None:
     with db.tx() as conn:
         conn.executemany(
