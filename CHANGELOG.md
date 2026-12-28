@@ -4,6 +4,24 @@ Alle nennenswerten Änderungen an Helio. Format nach [Keep a Changelog](https://
 Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images tragen den Tag
 `sha-<commit>`.
 
+## 2026-12-28
+
+### Behoben
+
+- **Kurzer Aussetzer der Wallbox** (bis 60 s) pausiert ein laufendes Laden nicht mehr und kürzt die
+  Stoppverzögerung nicht ab. Beginnt der Sonnenmangel erst mit dem Aussetzer, pausiert es wie bisher.
+- **Wallbox nimmt keine Vorgaben an:** nach 150 s kommt eine Meldung, und eine, wenn sie es wieder
+  tut. Lässt sich nur der Timeout nicht schreiben, wird der Ladestrom trotzdem gesetzt.
+- **„Mindestens“** lädt nicht mehr mit einem stehengebliebenen Akkustand weiter: Ist der letzte Wert
+  älter als 15 Minuten, entscheidet der Lademodus.
+- **Kein Hin und Her an den Grenzen der Hausbatterie:** Nach einem beendeten Laden beginnt das
+  nächste erst 5 % darüber (oder bei voller Batterie).
+- **Fehlercode der Wallbox** wird wieder gemeldet, wenn er weg war und zurückkommt.
+- **Grundpreis** zählt vom ersten Tag mit Daten bis heute; „Gesamt“ rechnete ihn für 230 Jahre.
+- **Import:** Ein Viertelstunden-Export, der einen Tag nur zum Teil enthält, ersetzt den schon
+  importierten Tageswert nicht mehr.
+- **Log:** Adressen von Telegram und Discord, die ein Geheimnis enthalten, stehen nicht mehr darin.
+
 ## 2026-12-26
 
 ### Behoben

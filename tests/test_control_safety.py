@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import helio.controller as controller
+from helio.cluster import NotLeader
 from helio.config import Config
 from helio.controller import ChargeController, surplus_for_car
 from helio.settings import defaults
@@ -198,7 +199,6 @@ def test_battery_is_held_only_when_it_would_feed_the_car(change, hold):
     assert ctl.storage.writes == ([(40149, [0, 0]), (40151, [0, 802])] if hold else [])
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-15: ohne Hysterese startet ein Prozent mehr Hausbatterie das eben beendete Laden neu")
 @pytest.mark.parametrize("conf, sun", [
     ({"battery_for_car": True, "battery_min_soc": 60, "battery_priority_soc": 50}, 2000),
     ({"battery_for_car": False, "battery_priority_soc": 61}, 5000),
@@ -216,7 +216,18 @@ def test_one_percent_of_the_battery_does_not_restart_the_charge(conf, sun):
     assert limits[1:] == [0, 0]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-14: „Mindestens“ lädt mit einem stehengebliebenen Akkustand weiter, bis das Auto voll ist")
+def test_a_full_battery_always_allows_the_next_charge():
+    """Limits near 100 % must not keep a plugged car waiting forever."""
+    ctl, wb = make({**CONF, "battery_priority_soc": 98})
+    limits = []
+    now = 0
+    for soc, seconds in ((100, 300), (97, 600), (99, 300), (100, 300)):
+        for now in range(now, now + seconds, 5):
+            asyncio.run(ctl.tick(snap(wb, 5000, soc=soc), now=float(now)))
+        limits.append(wb.limit)
+    assert [amps >= 6 for amps in limits] == [True, False, False, True]
+
+
 def test_the_minimum_ends_when_the_adapter_of_the_car_falls_silent():
     """Night, mode "only PV": below 30 % the car charges from the grid. The adapter dies at 24 %."""
     ctl, wb = make({**CONF, "car_min_soc": 30})
@@ -239,7 +250,6 @@ def test_a_lost_poll_in_steady_sun_does_not_interrupt_the_charge():
     assert limits == [0, 10, 10, 10, 10]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-3: ein einzelner Aussetzer der Wallbox pausiert das laufende Laden")
 @pytest.mark.parametrize("lost", ["read", "write"])
 def test_a_lost_poll_after_a_cloud_does_not_interrupt_the_charge(lost):
     ctl, wb = make()
@@ -251,7 +261,6 @@ def test_a_lost_poll_after_a_cloud_does_not_interrupt_the_charge(lost):
     assert ticks(ctl, wb, [(145, SUN)]) == [10]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-3: ein einzelner Aussetzer der Wallbox überspringt die Stoppverzögerung")
 def test_a_lost_poll_does_not_cut_the_stop_delay_short():
     ctl, wb = make()
     # the cloud began at 130 s, the stop delay is 300 s
@@ -286,7 +295,6 @@ def test_a_charger_that_keeps_its_own_timeout_is_not_rewritten_all_the_time():
     assert len(wb.timeouts) == tries + 1
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-13: nimmt die Wallbox keine Vorgabe mehr an, erfährt es niemand")
 def test_a_wallbox_that_refuses_every_write_is_reported():
     told = []
 
@@ -300,10 +308,29 @@ def test_a_wallbox_that_refuses_every_write_is_reported():
     # the sun is gone, the car keeps drawing 6.9 kW from the grid for an hour
     assert ticks(ctl, wb, [(130 + i * 5, 0) for i in range(720)])[-1] == 10
     assert ctl.state.phase == "fallback"
-    assert told
+    assert told == [("warning", "control_fallback")]
+    # it takes them again: told once, and the pause arrives
+    wb.fail = 0
+    assert ticks(ctl, wb, [(3730 + i * 5, 0) for i in range(5)])[-1] == 0
+    assert told == [("warning", "control_fallback"), ("info", "control_fallback")]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-13: lässt sich nur der Timeout nicht schreiben, bleibt auch der Strom stehen")
+def test_writes_blocked_by_the_cluster_are_no_fault_of_the_wallbox():
+    told = []
+
+    async def emit(level, category, message, **_):
+        told.append(category)
+
+    async def blocked(value):
+        raise OSError("gesperrt") from NotLeader("kein synchroner Standby")
+
+    ctl, wb = make()
+    ctl.emit = emit
+    wb.set_current_limit = wb.set_comm_timeout = blocked
+    ticks(ctl, wb, [(i * 5, 0) for i in range(100)])
+    assert ctl.state.phase == "fallback" and not told
+
+
 def test_a_refused_timeout_does_not_keep_the_current_from_being_written():
     ctl, wb = make()
 
