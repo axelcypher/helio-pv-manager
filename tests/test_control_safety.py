@@ -331,6 +331,28 @@ def test_writes_blocked_by_the_cluster_are_no_fault_of_the_wallbox():
     assert ctl.state.phase == "fallback" and not told
 
 
+def test_writes_blocked_by_the_cluster_for_long_are_reported():
+    """Nobody steers the wallbox then: it keeps the last limit, with or without sun."""
+    told = []
+
+    async def emit(level, category, message, **_):
+        told.append((level, message))
+
+    async def blocked(value):
+        raise OSError("gesperrt") from NotLeader("kein synchroner Standby")
+
+    ctl, wb = make()
+    ctl.emit = emit
+    ticks(ctl, wb, [(i * 5, SUN) for i in range(30)])
+    working = wb.set_current_limit, wb.set_comm_timeout
+    wb.set_current_limit = wb.set_comm_timeout = blocked
+    assert ticks(ctl, wb, [(150 + i * 5, 0) for i in range(720)])[-1] == 10
+    assert [level for level, _ in told] == ["warning"] and "kein synchroner Standby" in told[0][1]
+    wb.set_current_limit, wb.set_comm_timeout = working
+    assert ticks(ctl, wb, [(3750 + i * 5, 0) for i in range(5)])[-1] == 0
+    assert [level for level, _ in told] == ["warning", "info"]
+
+
 def test_a_refused_timeout_does_not_keep_the_current_from_being_written():
     ctl, wb = make()
 
