@@ -145,7 +145,11 @@ class Stats:
             savings += max(0.0, (d.get("pv_wh") or 0) - (d.get("export_wh") or 0)) / 1000 * fixed
             ev_grid = max(0.0, (d.get("ev_wh") or 0) - (d.get("ev_pv_wh") or 0) - (d.get("ev_bat_wh") or 0)) / 1000
             ev_cost += ev_grid * fixed + ((d.get("ev_pv_wh") or 0) + (d.get("ev_bat_wh") or 0)) / 1000 * feed
-        base = float(tariff.get("monthly_base_eur") or 0) * max(0, end - start) / 86400 / 30.4375
+        # the base price only for the time with data: from the first recorded day to today
+        first = self.db.one("SELECT MIN(day) AS day FROM daily")
+        base_from = day_bounds(first["day"], self.zone)[0] if first and first["day"] else end
+        base_to = day_bounds(today(self.zone), self.zone)[1]
+        base = float(tariff.get("monthly_base_eur") or 0) * max(0, min(end, base_to) - max(start, base_from)) / 86400 / 30.4375
         return {
             "import_cost_eur": round(cost, 2),
             "base_cost_eur": round(base, 2),

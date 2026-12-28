@@ -146,7 +146,6 @@ def test_costs_belong_to_the_shown_energy_on_the_day_of_commissioning():
     assert d["finance"]["import_cost_eur"] == 2.4
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG HP-17: „Gesamt“ rechnet den Grundpreis für 230 Jahre, „Jahr“ auch für Monate ohne Aufzeichnung")
 @pytest.mark.parametrize("view", ["year", "total"])
 def test_the_base_price_counts_only_for_the_time_with_data(view, monkeypatch):
     """Recording since the 1st of November, today is the 30th, 12 EUR a month: about 12 EUR in every view."""
