@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks'
 import { power } from '../format'
 import { particles } from './EnergyFlow'
-import { carBattery, carNode } from '../vehicles'
+import { carBattery, carNode, plugText } from '../vehicles'
 
 // House view of the energy flow: every building, the battery, the grid and the car sit on
 // their own isometric tile. Each roof area gets its own line into the house; all lines run
@@ -176,7 +176,7 @@ export function HouseFlow({ live, roofs }) {
   const room = W - carX - 6
   const car = carBattery(live)
   const node = carNode(live, car, true)
-  const carSub = [node ? node.status : ev > 15 ? 'lädt' : live?.wallbox?.plugged ? 'verbunden' : live?.wallbox ? 'kein Auto' : 'nicht eingerichtet', ...(node?.age ? [node.age] : [])].map((l) => fit(l, room))
+  const carSub = [node ? node.status : ev > 15 ? 'lädt' : plugText(live), ...(node?.age ? [node.age] : [])].map((l) => fit(l, room))
   // with an adapter the label sits a little lower, clear of the battery's text on phones
   const carLabelY = node ? carY + 4 : carY - 6
   const H = Math.max(carTop + tileH('auto', cw), carLabelY + 44 + (carSub.length - 1) * 16 + 6, gridTop + tileH('netz', sw) + 70, batTop + tileH('batterie', sw) + 70) + 12

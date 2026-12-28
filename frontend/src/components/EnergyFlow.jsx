@@ -1,6 +1,6 @@
 import { power, num } from '../format'
 import { splitUnit } from './ui'
-import { carBattery, carNode } from '../vehicles'
+import { carBattery, carNode, plugText } from '../vehicles'
 import { useNarrow } from './HouseFlow'
 
 // Animated energy flow, read from left to right: sun, battery and grid feed the house, the house feeds the car.
@@ -104,7 +104,7 @@ export function EnergyFlow({ live }) {
     pv: power(pv),
     grid: imp > exp ? `${power(imp)} Bezug` : exp > 15 ? `${power(exp)} Einspeisung` : power(0),
     bat: !batKnown ? 'nicht verfügbar' : charge > 15 ? `${power(charge)} laden` : discharge > 15 ? `${power(discharge)} entladen` : 'Ruhe',
-    ev: ev > 15 ? power(ev) : live?.wallbox?.plugged ? 'verbunden' : live?.wallbox ? 'kein Auto' : 'nicht eingerichtet',
+    ev: ev > 15 ? power(ev) : plugText(live),
     home: power(house),
   }
   const nodeValue = (key) => {

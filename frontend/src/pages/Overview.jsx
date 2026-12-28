@@ -2,7 +2,7 @@ import { useMemo } from 'preact/hooks'
 import { useApi } from '../api'
 import { EnergyFlow } from '../components/EnergyFlow'
 import { HouseFlow } from '../components/HouseFlow'
-import { carBattery, carNotes, socText } from '../vehicles'
+import { carBattery, carNotes, socText, wallboxState } from '../vehicles'
 import { Chart, COLORS, themeVars } from '../components/Chart'
 import { dayOption, estimatedRanges } from '../components/options'
 import { rangeText } from './History'
@@ -327,6 +327,8 @@ function WallboxCard({ live }) {
           </div>
           {wb.plugged && ctl?.reason && <div class="faint small" style={{ marginTop: 'var(--s3)' }}>{ctl.reason}</div>}
         </>
+      ) : wallboxState(live) !== 'none' ? (
+        <div class="muted small">{{ offline: 'Nicht erreichbar. Helio kann sie gerade nicht steuern.', test: 'Test läuft.' }[wallboxState(live)] || 'Warte auf Daten …'}</div>
       ) : (
         <div class="muted small">Noch nicht eingerichtet. Sobald die Wallbox verbunden ist, stehen hier Ladeleistung und Lademodus.</div>
       )}

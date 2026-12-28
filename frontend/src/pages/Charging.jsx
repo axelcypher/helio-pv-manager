@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { api, useApi } from '../api'
 import { Card, Stat, Toggle, Field, Notice, DecimalInput } from '../components/ui'
 import { power, kwh, num, eur, dateTime, duration, ago } from '../format'
-import { cars, socText } from '../vehicles'
+import { cars, socText, wallboxDevice, wallboxState } from '../vehicles'
 
 const MODE_INFO = {
   pv: { title: 'Nur Sonnenstrom', text: 'Lädt nur, wenn die Sonne mehr liefert als das Haus braucht.' },
@@ -46,22 +46,24 @@ export function Charging({ live }) {
   if (!s) return error ? <Notice kind="error">{error}</Notice> : <div class="skeleton" style={{ height: 400 }} />
   const perAmp = s.voltage * s.phases
   // nothing to steer: no wallbox set up, or control switched off for this installation
-  const locked = !wb || !data?.control_enabled
+  const wbState = wallboxState(live)
+  const locked = wbState === 'none' || !data?.control_enabled
   // pausing and "Aus": after a passed fallback test, or with the owner's deliberate override
   const pauseOk = data?.pause_allowed ?? (s.fallback_verified || s.safety_override)
   const toggleOverride = (v) => {
     if (v && !window.confirm('Sicherheitsmodus aufheben?\n\nHelio darf das Auto dann pausieren, und „Aus“ ist wählbar. Stürzt Helio während einer Pause ab, bleibt das Auto pausiert, bis Helio wieder läuft.')) return
     save({ safety_override: v })
   }
-  const lockText = !wb ? 'Die Wallbox ist noch nicht eingerichtet.' : 'Die Ladesteuerung ist abgeschaltet.'
+  const lockText = wbState === 'none' ? 'Die Wallbox ist noch nicht eingerichtet.' : 'Die Ladesteuerung ist abgeschaltet.'
   return (
     <div class="grid charging">
       <Card title="Wallbox" class="span-2">
         <div class="wallbox-head">
-          <div class={`state-pill big ${wb?.charging ? 'charging' : wb?.plugged ? 'plugged' : ''}`}>{wb ? wb.state_text : 'Noch nicht eingerichtet'}</div>
+          <div class={`state-pill big ${wb?.charging ? 'charging' : wb?.plugged ? 'plugged' : ''}`}>{wb ? wb.state_text : { none: 'Noch nicht eingerichtet', offline: 'Nicht erreichbar', test: 'Test läuft' }[wbState] || 'Warte auf Daten …'}</div>
           <div class="muted">{ctl?.reason}</div>
         </div>
         {carList.map((c) => <CarBattery key={c.id || c.name} car={c} />)}
+        {wbState === 'offline' && <Notice kind="warn">Die Wallbox antwortet nicht{wallboxDevice(live).last_ok ? ` (zuletzt ${ago(wallboxDevice(live).last_ok)})` : ''}. Helio kann sie gerade nicht steuern, sie kann noch auf der letzten Vorgabe stehen, auch auf Pause.</Notice>}
         {locked && <Notice>{lockText} Helio zeigt nur an, die Wallbox lädt wie bisher von selbst.</Notice>}
         {!locked && <div class="stat-grid wide">
           <Stat big label="Ladeleistung" value={power(wb?.power_w)} sub={wb ? `${wb.current_a.map((a) => num(a, 1)).join(' / ')} A` : ''} />
