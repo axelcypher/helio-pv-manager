@@ -1225,7 +1225,7 @@ class Engine:
                         errors["forecast"], retry["forecast"] = None, {}
                     except Exception as exc:  # noqa: BLE001 - try again later
                         errors["forecast"], retry["forecast"] = _short_error(exc), {"key": key, "at": time.time() + 600}
-                        log.warning("Wetterprognose nicht abrufbar: %s", exc)
+                        log.warning("Wetterprognose nicht abrufbar: %s", _short_error(exc))
                 e = await asyncio.to_thread(_meta_get, self.db, "expected_yield")
                 if (not e or e.get("key") != key or time.time() - e.get("fetched", 0) > 30 * 86400) and due("expected", key):
                     changed = True
@@ -1238,7 +1238,7 @@ class Engine:
                             isinstance(exc, httpx.HTTPStatusError) and 400 <= exc.response.status_code < 500 and exc.response.status_code != 429)
                         errors["expected"] = _short_error(exc)
                         retry["expected"] = {"key": key, "at": time.time() + (86400 if client_error else 600)}
-                        log.warning("Ertragserwartung (PVGIS) nicht abrufbar: %s", exc)
+                        log.warning("Ertragserwartung (PVGIS) nicht abrufbar: %s", _short_error(exc))
                 if changed:
                     self.weather_status = {"last": time.time(), **errors}
                     # for every replica's UI
