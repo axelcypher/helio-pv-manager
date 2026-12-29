@@ -38,6 +38,19 @@ export function carBattery(live) {
   return { current, others, titles: [...(current ? [current] : []), ...others].map(socTitle) }
 }
 
+/** The wallbox as the views show it. Live values are missing in three cases: none is set up
+ * ("none"), it does not answer ("offline"), or a test keeps the line quiet ("test"). */
+export function wallboxState(live) {
+  if (!live) return null
+  if (live.wallbox) return 'ok'
+  if (live.control?.phase === 'test') return 'test'
+  return wallboxDevice(live) ? 'offline' : 'none'
+}
+export const wallboxDevice = (live) => (live?.devices || []).find((d) => d.kind === 'abb_terra_ac')
+const NO_CAR = { ok: 'kein Auto', test: 'Test läuft', offline: 'nicht erreichbar', none: 'nicht eingerichtet' }
+/** Short status at the car while it does not charge. */
+export const plugText = (live) => (live?.wallbox?.plugged ? 'verbunden' : NO_CAR[wallboxState(live)] || '–')
+
 /**
  * Big value and status line for the car node, shared by both views; null without any adapter
  * (the views then keep their own display). The big value is the charging car's state of
@@ -48,8 +61,7 @@ export function carBattery(live) {
 export function carNode(live, car, verbFirst, narrow = false) {
   if (!cars(live).length) return null
   const ev = live?.ev_w || 0
-  const wb = live?.wallbox
-  const status = ev > 15 ? (narrow ? power(ev) : verbFirst ? `lädt ${power(ev)}` : `${power(ev)} laden`) : wb?.plugged ? 'verbunden' : wb ? 'kein Auto' : 'nicht eingerichtet'
+  const status = ev > 15 ? (narrow ? power(ev) : verbFirst ? `lädt ${power(ev)}` : `${power(ev)} laden`) : plugText(live)
   const c = car.current
   const name = c ? String(c.name || 'Auto') : 'Auto'
   // the age of the value right at the car, like the battery's status line

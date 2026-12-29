@@ -18,12 +18,23 @@ export async function api(path, options = {}) {
 
 /** Loads a resource, reloads when deps change; returns [data, error, reload]. */
 export function useApi(path, deps = [], interval = 0) {
-  const [data, setData] = useState(null)
-  const [error, setError] = useState(null)
+  // an answer belongs to its path: figures of another period are never shown, and an answer
+  // that arrives after a newer one is dropped
+  const [result, setResult] = useState({ path, data: null, error: null })
+  const sent = useRef(0)
+  const shown = useRef(0)
   const load = useCallback(() => {
     if (!path) return
-    api(path).then((d) => { setData(d); setError(null) }).catch((e) => setError(e.message))
+    const id = ++sent.current
+    const show = (next) => {
+      if (id < shown.current) return
+      shown.current = id
+      setResult(next)
+    }
+    api(path).then((data) => show({ path, data, error: null }))
+      .catch((e) => show((r) => ({ path, data: r.path === path ? r.data : null, error: e.message })))
   }, [path])
+  const setData = useCallback((data) => { shown.current = ++sent.current; setResult({ path, data, error: null }) }, [path])
   useEffect(() => {
     load()
     if (interval) {
@@ -31,7 +42,8 @@ export function useApi(path, deps = [], interval = 0) {
       return () => clearInterval(t)
     }
   }, [path, ...deps])
-  return [data, error, load, setData]
+  const own = result.path === path
+  return [own ? result.data : null, own ? result.error : null, load, setData]
 }
 
 /** Live snapshot over Server-Sent Events, falls back to polling. */

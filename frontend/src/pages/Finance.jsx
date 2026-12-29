@@ -8,7 +8,7 @@ import { eur, num, kwh } from '../format'
 
 export function Finance({ params }) {
   const p = usePeriod(params, 'month')
-  const [data] = useApi(p.path)
+  const [data, error] = useApi(p.path)
   const [settings] = useApi('/api/settings')
   const f = data?.finance
   const tariff = settings?.settings?.tariff
@@ -49,6 +49,7 @@ export function Finance({ params }) {
     <div class="stack">
       <PeriodNav p={p} />
       <h2 class="page-title">{p.title}</h2>
+      {error && <Notice kind="error">{error}</Notice>}
       {priceNote && (
         <Notice kind="info">
           {f?.estimated ? <>Die Euro-Werte sind geschätzt. <a href="#/einstellungen?s=tarif">Eigenen Tarif eintragen</a></> : 'Gerechnet mit Ihrem Tarif.'}

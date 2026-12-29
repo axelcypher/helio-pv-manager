@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import textwrap
+from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -159,6 +160,23 @@ def test_no_secret_is_written_to_the_log(tmp_path):
         [sys.executable, "-c", textwrap.dedent(script)], capture_output=True, text=True, timeout=60, env={"HELIO_DATA_DIR": str(tmp_path), "PYTHONPATH": ":".join(sys.path)})
     assert done.returncode == 0 and "{'discord': 'ok', 'telegram': 'ok'}" in done.stdout, done.stderr
     assert TOKEN not in done.stderr and "geheim" not in done.stderr
+
+
+def test_a_refused_forecast_does_not_write_the_place_to_the_log(engine, monkeypatch, caplog):
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(**kw, transport=httpx.MockTransport(lambda request: httpx.Response(400))))
+
+    async def sleep(seconds):
+        engine.leading = False
+
+    monkeypatch.setattr(engine_module.asyncio, "sleep", sleep)
+    engine.config = replace(engine.config, fetch_weather=True)
+    engine.settings.set("site", {"lat": 12.345, "lon": 6.789})
+    engine.settings.set("roofs", [{"id": "a", "name": "Dach", "kwp": 5.0, "tilt": 30, "azimuth": 180, "inputs": []}])
+    engine.leading = True
+    asyncio.run(engine._weather_loop())
+    warnings = [r.getMessage() for r in caplog.records if r.name.startswith("helio")]
+    assert warnings == ["Wetterprognose nicht abrufbar: HTTP 400", "Ertragserwartung (PVGIS) nicht abrufbar: HTTP 400"]
 
 
 # --- prices -----------------------------------------------------------------------------------

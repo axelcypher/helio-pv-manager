@@ -71,7 +71,8 @@ OBD-Adapter [helio-obd](#auto-akkustand-helio-obd)):
 
 - Die App stoppt nie eine Ladesitzung (4105h), sie pausiert nur mit einer Stromgrenze < 6 A.
 - Fällt die Wallbox kurz aus (bis 60 s), geht ein laufendes Laden danach ohne neue Wartezeit weiter.
-  Nimmt sie länger als 150 s keine Vorgabe an, kommt ein Ereignis `control_fallback`.
+  Nimmt sie länger als 150 s keine Vorgabe an, kommt ein Ereignis `control_fallback`; sperrt Helio
+  selbst das Schreiben (kein synchroner Postgres-Standby), erst nach 10 min.
 - Hat zu wenig Überschuss das Laden beendet, beginnt es erst wieder, wenn die Hausbatterie 5 % über
   ihren Grenzen steht („darf das Auto laden bis“, „hat Vorrang bis“) oder voll ist.
 - Ohne angestecktes Auto und bei jedem Beenden setzt sie den Rückfallstrom (Standard 16 A = wie bisher).

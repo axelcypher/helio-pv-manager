@@ -34,7 +34,7 @@ from .notify import CHANNELS, RULE_LABELS
 from .settings import Settings, defaults as settings_defaults
 from .validation import Invalid, check_charging, check_setting
 from .stats import parse_day, today
-from .analysis import GeocodeBusy, geocode
+from .analysis import GeocodeBusy, _short_error, geocode
 from .timeutil import day_bounds
 
 log = logging.getLogger(__name__)
@@ -381,7 +381,7 @@ def create_app(config: Config | None = None, start_engine: bool = True) -> FastA
         except GeocodeBusy:
             raise HTTPException(429, "Zu viele Suchen gleichzeitig")
         except Exception as exc:  # noqa: BLE001 - the service may be unreachable
-            log.warning("Ortssuche nicht erreichbar: %s", exc)
+            log.warning("Ortssuche nicht erreichbar: %s", _short_error(exc))
             raise HTTPException(502, "Ortssuche nicht erreichbar")
 
     @app.get("/api/export.csv")

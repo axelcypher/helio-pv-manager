@@ -69,6 +69,9 @@ START_DIP_S = 30
 RESUME_S = 60
 # the wallbox takes no setpoint for this long: tell the owner
 WRITE_FAIL_REPORT_S = 150
+# Helio's own cluster blocks the writes (no synchronous standby) this long: a weekly restart of a
+# database node takes about 4 minutes and is no news
+BLOCKED_REPORT_S = 600
 # "mindestens" charges from the grid, so it needs a recent state of charge: the adapter reports
 # every few seconds to minutes while the car charges
 CAR_SOC_MAX_AGE_S = 15 * 60
@@ -132,6 +135,9 @@ class ControlState:
     dip_total: float = 0.0  # all dips of this start delay, s
     resume_since: float | None = None  # when an outage interrupted a charge
     charge_ended: bool = False  # the surplus ended a charge; the next one needs RESTART_SOC_MARGIN
+    write_failing_since: float | None = None
+    write_blocked: bool = False  # that failure comes from Helio's own cluster, not from the wallbox
+    write_failure_told: bool = False
     storage_hold: bool = False
     test: dict[str, Any] | None = None
     mismatch_count: int = 0
@@ -375,8 +381,6 @@ class ChargeController:
         self.silence_wallbox_until = 0.0  # fallback test: no traffic to the wallbox
         self.timeout_mismatch = 0
         self.fallback_mismatch = 0
-        self.write_failing_since: float | None = None
-        self.write_failure_told = False
         self.hold_written_at = 0.0
         self.hold_ineffective = False
         self.hold_discharge_ticks = 0
@@ -500,20 +504,27 @@ class ChargeController:
             self.state.resume_since = now
 
     async def _write_failed(self, exc: Exception, now: float, what: str) -> None:
-        """Reports a wallbox that answers but takes no setpoint, once per outage."""
-        if isinstance(exc.__cause__, NotLeader):
-            return  # blocked by Helio's own cluster, not refused by the wallbox
-        if self.write_failing_since is None or now < self.write_failing_since:
-            self.write_failing_since = now
-        if self.write_failure_told or now - self.write_failing_since < WRITE_FAIL_REPORT_S:
+        """Reports a wallbox that answers but takes no setpoint, or writes that Helio's own
+        cluster blocks for long, once per outage."""
+        st = self.state
+        blocked = isinstance(exc.__cause__, NotLeader)
+        if st.write_failing_since is None or now < st.write_failing_since or blocked != st.write_blocked:
+            st.write_failing_since, st.write_blocked = now, blocked
+        limit = BLOCKED_REPORT_S if blocked else WRITE_FAIL_REPORT_S
+        if st.write_failure_told or now - st.write_failing_since < limit:
             return
-        self.write_failure_told = True
-        await self._safe_event("warning", "control_fallback", f"Wallbox nimmt seit über {WRITE_FAIL_REPORT_S // 60} Minuten keine {what} von Helio an")
+        st.write_failure_told = True
+        if blocked:
+            text = f"Helio sperrt seit über {limit // 60} Minuten die Steuerung der Wallbox ({exc.__cause__}), sie behält die letzte Vorgabe"
+        else:
+            text = f"Wallbox nimmt seit über {limit // 60} Minuten keine {what} von Helio an"
+        await self._safe_event("warning", "control_fallback", text)
 
     async def _write_worked(self) -> None:
-        self.write_failing_since = None
-        if self.write_failure_told:
-            self.write_failure_told = False
+        st = self.state
+        st.write_failing_since = None
+        if st.write_failure_told:
+            st.write_failure_told = False
             await self._safe_event("info", "control_fallback", "Wallbox nimmt wieder Vorgaben an")
 
     async def _wallbox_tick(self, snap: dict[str, Any], conf: dict[str, Any], now: float) -> None:

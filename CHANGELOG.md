@@ -4,6 +4,21 @@ Alle nennenswerten Änderungen an Helio. Format nach [Keep a Changelog](https://
 Helio hat keine Versionsnummern, die Abschnitte sind nach Datum benannt. Images tragen den Tag
 `sha-<commit>`.
 
+## 2026-12-29
+
+### Behoben
+
+- **Gesperrte Ladesteuerung:** Verhindert Helio selbst das Schreiben an die Wallbox (kein synchroner
+  Postgres-Standby), kommt nach zehn Minuten eine Meldung, und eine, wenn es wieder geht.
+- **Log:** Fehler bei Wetterprognose, Ertragserwartung und Ortssuche nennen nicht mehr die Koordinaten
+  der Anlage oder den gesuchten Ort.
+- **Wallbox nicht erreichbar** oder im Test erscheint nicht mehr als „Noch nicht eingerichtet“, der
+  Lademodus bleibt wählbar.
+- **Seite „Laden“** zeigt Änderungen von anderen Geräten ohne Neuladen.
+- **„Live“** steht nur noch da, solange neue Messwerte kommen. Nach 30 s ohne neue steht dort ihr Stand.
+- **Blättern:** Zahlen des alten Zeitraums stehen nicht mehr unter der neuen Überschrift, und eine
+  späte Antwort überschreibt keine neuere. Finanzen und Ereignisse zeigen Ladefehler an.
+
 ## 2026-12-28
 
 ### Behoben
